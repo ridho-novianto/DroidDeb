@@ -1,0 +1,40 @@
+# Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
+# DroidDeb App — Git Ignore Rules
+
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local configuration & secrets (NEVER commit release keystores or credentials)
+local.properties
+keystore.properties
+keystore.base64.txt
+*.jks
+*.keystore
+*.p12
+dist/
+
+# IDE metadata
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Native C build artifacts & rootfs images
+native/build/
+native/droiddeb-launcher
+native/*.o
+*.tar.gz
+*.tar.xz
+rootfs/
+
+# Logs & temporary files
+*.log
+*.tmp

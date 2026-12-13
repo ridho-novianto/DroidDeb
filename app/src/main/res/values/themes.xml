@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
+-->
+<resources>
+    <style name="Theme.DroidDeb" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg_main</item>
+        <item name="android:statusBarColor">@color/bg_main</item>
+        <item name="android:navigationBarColor">@color/bg_main</item>
+    </style>
+
+    <color name="bg_main">#10090C</color>
+    <color name="ic_launcher_bg">#160C10</color>
+</resources>

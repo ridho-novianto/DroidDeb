@@ -1,0 +1,59 @@
+DroidDeb App Proprietary & Source-Available License
+Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
+
+1. OWNERSHIP
+   "DroidDeb App" (the "Software"), including all source code, compiled binaries,
+   native C components, shell scripts, UI designs, assets, embedded web panel
+   code, and documentation, is owned exclusively by Muhammad Slamet Ridho
+   Novianto ("Copyright Owner"). All title, ownership rights, and intellectual
+   property rights in and to the Software remain with the Copyright Owner.
+
+2. LIMITED PERMITTED USE
+   You are granted a limited, revocable, non-exclusive, non-transferable license
+   to inspect and run the Software strictly for personal, non-commercial,
+   educational, or private device administration purposes, solely in accordance
+   with the terms of this License.
+
+3. PROHIBITED ACTIONS
+   Without prior written permission signed by Muhammad Slamet Ridho Novianto,
+   you SHALL NOT:
+   (a) Claim ownership, authorship, or original creation of the Software or any
+       derivative work based on the Software;
+   (b) Modify, rebrand, repackage, or strip attribution from the Software in
+       order to present or distribute it as your own product;
+   (c) Redistribute, sublicense, publish, sell, lease, rent, or mirror the
+       Software (in source or compiled APK/binary form) to third parties;
+   (d) Use the Software, in whole or in part, for any commercial purpose,
+       commercial service, paid distribution, or revenue-generating offering;
+   (e) Remove, conceal, or alter any copyright notice, license text, author
+       credit, or integrity notice in source files, the Android UI, or the
+       embedded Web Control Panel;
+   (f) Misuse the Software for unlawful intrusion, unauthorized network
+       exploitation, or malicious activity.
+
+4. INTEGRITY & ATTRIBUTION
+   The Software contains build-signing and SHA-256 verification diagnostics
+   (`IntegrityChecker`) intended to help users verify genuine releases. Client-
+   side verification cannot guarantee absolute tamper immunity on user-owned or
+   rooted hardware; bypassing such checks does not grant any legal right under
+   this License.
+
+5. THIRD-PARTY COMPONENTS
+   DroidDeb App orchestrates or interacts with independent third-party tools and
+   ecosystems (such as Debian GNU/Linux, PRoot, OpenSSH, XFCE4, LXQt, Termux:X11,
+   and Visual Studio Code) which remain subject to their respective open-source
+   or vendor licenses. Nothing in this License claims ownership over third-party
+   software installed into user containers.
+
+6. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS
+   FOR A PARTICULAR PURPOSE, OR NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT
+   OWNER BE LIABLE FOR ANY CLAIM, DAMAGES, DATA LOSS, DEVICE BRICKING, OR OTHER
+   LIABILITY ARISING FROM THE USE OF ROOT PRIVILEGES, CONTAINER OPERATIONS, OR
+   NETWORK SERVICES PROVIDED BY THE SOFTWARE.
+
+7. TERMINATION
+   Any violation of this License automatically terminates your rights to use the
+   Software. Upon termination, you must cease all use and destroy all copies in
+   your possession.

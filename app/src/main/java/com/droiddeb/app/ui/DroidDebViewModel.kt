@@ -1,0 +1,546 @@
+/*
+ * Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
+ * Proprietary & Source-Available License — see LICENSE and COPYRIGHT_NOTICE.md.
+ */
+
+package com.droiddeb.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.droiddeb.app.DroidDebApp
+import com.droiddeb.app.core.CopyrightInfo
+import com.droiddeb.app.core.DesktopEnvironment
+import com.droiddeb.app.core.DroidDebUiState
+import com.droiddeb.app.core.ExecutionMode
+import com.droiddeb.app.core.NavSection
+import com.droiddeb.app.core.ResolvedBackend
+import com.droiddeb.app.core.ServiceHealth
+import com.droiddeb.app.core.ServiceItem
+import com.droiddeb.app.core.ShellLine
+import com.droiddeb.app.core.ShellTarget
+import com.droiddeb.app.service.DroidDebForegroundService
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import com.droiddeb.app.web.EmbeddedWebControlServer
+import com.droiddeb.app.web.WebControlDelegate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+class DroidDebViewModel(application: Application) : AndroidViewModel(application), WebControlDelegate {
+
+    private val appContext = application
+    private val container = (application as DroidDebApp).container
+    private val engine = container.containerEngine
+    private val settingsRepo = container.settingsRepository
+    private val metrics = container.metricsCollector
+    private val logStore = container.logStore
+
+    private val webServer = EmbeddedWebControlServer(
+        settingsRepository = settingsRepo,
+        logStore = logStore,
+        delegate = this
+    )
+
+    private val _uiState = MutableStateFlow(DroidDebUiState(settings = settingsRepo.settings.value))
+    val uiState: StateFlow<DroidDebUiState> = _uiState.asStateFlow()
+
+    init {
+        observeStreams()
+        refreshAll(runDoctor = true)
+        startTelemetryTicker()
+    }
+
+    private fun observeStreams() {
+        viewModelScope.launch {
+            settingsRepo.settings.collect { nextSettings ->
+                _uiState.update { state ->
+                    val backend = engine.resolveBackend(nextSettings.executionMode, state.suAvailable)
+                    state.copy(
+                        settings = nextSettings,
+                        resolvedBackend = backend,
+                        network = metrics.collectNetworkInfo(
+                            nextSettings.effectiveSshPort(backend),
+                            nextSettings.webControlPort
+                        )
+                    )
+                }
+                rebuildDerivedLists()
+            }
+        }
+        viewModelScope.launch {
+            logStore.logs.collect { entries ->
+                _uiState.update { it.copy(logs = entries) }
+            }
+        }
+        viewModelScope.launch {
+            DroidDebForegroundService.isRunning.collect { running ->
+                _uiState.update { it.copy(foregroundServiceRunning = running) }
+                rebuildDerivedLists()
+            }
+        }
+        viewModelScope.launch {
+            DroidDebForegroundService.sshdPid.collect { pid ->
+                _uiState.update { it.copy(sshdPid = pid, sshdRunning = pid != null) }
+                rebuildDerivedLists()
+            }
+        }
+        viewModelScope.launch {
+            DroidDebForegroundService.wakeLockHeld.collect { held ->
+                _uiState.update { it.copy(wakeLockHeld = held) }
+            }
+        }
+        viewModelScope.launch {
+            webServer.isRunning.collect { running ->
+                _uiState.update { it.copy(webControlRunning = running) }
+                rebuildDerivedLists()
+            }
+        }
+    }
+
+    private fun startTelemetryTicker() {
+        viewModelScope.launch {
+            while (isActive) {
+                val state = _uiState.value
+                val tel = metrics.collectTelemetry()
+                val net = metrics.collectNetworkInfo(
+                    state.settings.effectiveSshPort(state.resolvedBackend),
+                    state.settings.webControlPort
+                )
+                val x11Ready = engine.detectX11SocketDirectory() != null
+                _uiState.update {
+                    it.copy(
+                        telemetry = tel,
+                        network = net,
+                        x11SocketDetected = x11Ready
+                    )
+                }
+                rebuildDerivedLists()
+                delay(3000L)
+            }
+        }
+    }
+
+    fun selectSection(section: NavSection) {
+        _uiState.update { it.copy(activeSection = section) }
+    }
+
+    fun refreshAll(runDoctor: Boolean = false) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val currentSettings = settingsRepo.settings.value
+            val tel = metrics.collectTelemetry()
+            val suOk = engine.detectSuAvailable()
+            val prootOk = engine.detectProotPath() != null
+            val launcherOk = engine.isLauncherBinaryReady()
+            val backend = engine.resolveBackend(currentSettings.executionMode, suOk)
+            val rootfs = engine.inspectRootfs(backend, currentSettings)
+            val sshPid = DroidDebForegroundService.sshdPid.value ?: engine.querySshServerPid(backend, currentSettings)
+            val guiPid = engine.queryDesktopGuiPid(backend, currentSettings, currentSettings.desktopEnvironment)
+            val x11Ready = engine.detectX11SocketDirectory() != null
+            val net = metrics.collectNetworkInfo(
+                currentSettings.effectiveSshPort(backend),
+                currentSettings.webControlPort
+            )
+
+            var diagnostics = _uiState.value.diagnostics
+            var integrity = _uiState.value.integrityReport
+            if (runDoctor || diagnostics.isEmpty()) {
+                val (checks, rep) = engine.runDoctorDiagnostics(tel, currentSettings, webServer.isRunning.value)
+                diagnostics = checks
+                integrity = rep
+            }
+
+            _uiState.update {
+                it.copy(
+                    telemetry = tel,
+                    network = net,
+                    suAvailable = suOk,
+                    prootAvailable = prootOk,
+                    launcherBinaryReady = launcherOk,
+                    resolvedBackend = backend,
+                    rootfsStatus = rootfs,
+                    sshdPid = sshPid,
+                    sshdRunning = sshPid != null,
+                    desktopGuiPid = guiPid,
+                    desktopGuiRunning = guiPid != null,
+                    x11SocketDetected = x11Ready,
+                    diagnostics = diagnostics,
+                    integrityReport = integrity,
+                    isBusy = false
+                )
+            }
+            rebuildDerivedLists()
+        }
+    }
+
+    fun setExecutionMode(mode: ExecutionMode) {
+        settingsRepo.update { it.copy(executionMode = mode) }
+        logStore.info("Mode", "Execution mode changed to ${mode.label}")
+        refreshAll(runDoctor = true)
+    }
+
+    fun setDebianSuite(suite: String) {
+        val clean = if (suite == "trixie") "trixie" else "bookworm"
+        settingsRepo.update { it.copy(debianSuite = clean) }
+        logStore.info("Rootfs", "Target Debian suite set to $clean (arm64 minbase)")
+        refreshAll()
+    }
+
+    fun applyAndroidCompatLayer() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            val result = engine.applyAndroidCompatOnly(state.resolvedBackend, state.settings)
+            if (result.isSuccess) {
+                logStore.info("Rootfs", "Android compatibility layer applied successfully.")
+            } else {
+                logStore.error("Rootfs", "Compat apply failed (${result.exitCode}): ${result.stderr}")
+            }
+            refreshAll(runDoctor = true)
+        }
+    }
+
+    fun updateSshPort(portText: String) {
+        val parsed = portText.trim().toIntOrNull() ?: return
+        val backend = _uiState.value.resolvedBackend
+        if (backend == ResolvedBackend.ROOT) {
+            if (parsed in 1..65535) {
+                settingsRepo.update { it.copy(rootSshPort = parsed) }
+                logStore.info("MobileServer", "Root SSH port updated to $parsed")
+            }
+        } else {
+            if (parsed in 1024..65535) {
+                settingsRepo.update { it.copy(nonRootSshPort = parsed) }
+                logStore.info("MobileServer", "Non-Root SSH port updated to $parsed")
+            }
+        }
+    }
+
+    fun startMobileServer() {
+        DroidDebForegroundService.startServer(appContext)
+        logStore.info("MobileServer", "Requested ForegroundService & sshd start")
+    }
+
+    fun stopMobileServer() {
+        DroidDebForegroundService.stopServer(appContext)
+        logStore.info("MobileServer", "Requested ForegroundService & sshd stop")
+    }
+
+    fun toggleWakeLock(enabled: Boolean) {
+        settingsRepo.update { it.copy(wakeLockEnabled = enabled) }
+        DroidDebForegroundService.updateWakeLock(appContext, enabled)
+        logStore.info("WakeLock", "WakeLock preference set to ${if (enabled) "ENABLED" else "DISABLED"}")
+    }
+
+    fun setDesktopEnvironment(de: DesktopEnvironment) {
+        settingsRepo.update { it.copy(desktopEnvironment = de) }
+        logStore.info("DesktopGUI", "Selected desktop environment: ${de.label}")
+    }
+
+    fun updateX11Config(display: String, pulse: String) {
+        val cleanDisplay = display.trim().ifBlank { ":0" }
+        val cleanPulse = pulse.trim().ifBlank { "127.0.0.1:4713" }
+        settingsRepo.update { it.copy(x11Display = cleanDisplay, pulseServer = cleanPulse) }
+        logStore.info("DesktopGUI", "Updated local Android X11 DISPLAY=$cleanDisplay, PULSE_SERVER=$cleanPulse")
+    }
+
+    fun startDesktopGui(de: DesktopEnvironment = _uiState.value.settings.desktopEnvironment) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            val (res, pid) = engine.startDesktopGui(state.resolvedBackend, state.settings, de)
+            if (!res.isSuccess) {
+                logStore.error("DesktopGUI", "Failed to start ${de.label}: ${res.stderr}")
+            }
+            _uiState.update {
+                it.copy(
+                    desktopGuiRunning = pid != null || res.isSuccess,
+                    desktopGuiPid = pid,
+                    isBusy = false
+                )
+            }
+            rebuildDerivedLists()
+        }
+    }
+
+    fun stopDesktopGui() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            engine.stopDesktopGui(state.resolvedBackend, state.settings, state.settings.desktopEnvironment)
+            _uiState.update { it.copy(desktopGuiRunning = false, desktopGuiPid = null, isBusy = false) }
+            rebuildDerivedLists()
+        }
+    }
+
+    fun launchVsCodeLocalAndroid() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            val res = engine.launchVsCodeOnAndroidX11(state.resolvedBackend, state.settings)
+            if (!res.isSuccess) {
+                logStore.warn("DesktopGUI", "VS Code launch returned ${res.exitCode}: ${res.stderr}")
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun startWebControl() {
+        val port = _uiState.value.settings.webControlPort
+        webServer.start(port)
+    }
+
+    fun stopWebControl() {
+        webServer.stop()
+    }
+
+    fun updateWebControlPort(portText: String) {
+        val port = portText.trim().toIntOrNull() ?: return
+        if (port in 1024..65535) {
+            val wasRunning = webServer.isRunning.value
+            if (wasRunning) webServer.stop()
+            settingsRepo.update { it.copy(webControlPort = port) }
+            if (wasRunning) webServer.start(port)
+            logStore.info("WebControl", "Web Control port updated to $port")
+        }
+    }
+
+    fun updateWebControlToken(newToken: String) {
+        val trimmed = newToken.trim()
+        if (trimmed.length >= 6) {
+            settingsRepo.update { it.copy(webControlToken = trimmed) }
+            logStore.info("WebControl", "Web Control authentication token/PIN updated")
+        }
+    }
+
+    fun regenerateWebToken() {
+        settingsRepo.regenerateToken()
+        logStore.info("WebControl", "Generated a new secure Web Control token")
+    }
+
+    fun clearLogs() {
+        logStore.clear()
+    }
+
+    fun selectShellTarget(target: ShellTarget) {
+        _uiState.update { it.copy(shellTarget = target) }
+    }
+
+    fun clearShellHistory() {
+        _uiState.update { it.copy(shellHistory = emptyList()) }
+    }
+
+    fun executeQuickShell(rawCommand: String) {
+        val cmd = rawCommand.trim()
+        if (cmd.isEmpty()) return
+        if (cmd.equals("clear", ignoreCase = true)) {
+            clearShellHistory()
+            return
+        }
+
+        viewModelScope.launch {
+            val state = _uiState.value
+            val now = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val prompt = when (state.shellTarget) {
+                ShellTarget.CONTAINER_USER -> "${state.settings.containerUser}@droiddeb:~$ $cmd"
+                ShellTarget.CONTAINER_ROOT -> "root@droiddeb:~# $cmd"
+                ShellTarget.ANDROID_HOST -> "android(${state.resolvedBackend.cliValue})$ $cmd"
+            }
+
+            appendShellLines(listOf(ShellLine(timestamp = now, text = prompt, isCommand = true)))
+            _uiState.update { it.copy(shellRunning = true) }
+
+            val result = engine.runQuickShellCommand(
+                target = state.shellTarget,
+                commandLine = cmd,
+                backend = state.resolvedBackend,
+                settings = state.settings
+            )
+
+            val doneTs = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val outputLines = buildList {
+                if (result.stdout.isNotBlank()) {
+                    result.stdout.lines().forEach { line ->
+                        add(ShellLine(timestamp = doneTs, text = line))
+                    }
+                }
+                if (result.stderr.isNotBlank()) {
+                    result.stderr.lines().forEach { line ->
+                        add(ShellLine(timestamp = doneTs, text = line, isError = true))
+                    }
+                }
+                if (!result.isSuccess) {
+                    add(ShellLine(timestamp = doneTs, text = "[exit code ${result.exitCode}]", isError = true))
+                } else if (result.stdout.isBlank() && result.stderr.isBlank()) {
+                    add(ShellLine(timestamp = doneTs, text = "(completed, exit 0)"))
+                }
+            }
+
+            appendShellLines(outputLines)
+            _uiState.update { it.copy(shellRunning = false) }
+        }
+    }
+
+    private fun appendShellLines(lines: List<ShellLine>) {
+        _uiState.update { current ->
+            val combined = (current.shellHistory + lines).takeLast(250)
+            current.copy(shellHistory = combined)
+        }
+    }
+
+    fun getSetupCommands(): Map<String, String> {
+        val state = _uiState.value
+        return engine.buildSetupCommands(state.resolvedBackend, state.settings, state.telemetry.debianArch)
+    }
+
+    private fun rebuildDerivedLists() {
+        _uiState.update { state ->
+            val sshPort = state.settings.effectiveSshPort(state.resolvedBackend)
+            val services = listOf(
+                ServiceItem(
+                    id = "sshd",
+                    name = "OpenSSH Server (sshd)",
+                    description = "Debian container SSH daemon (${state.resolvedBackend.cliValue})",
+                    port = sshPort,
+                    pid = state.sshdPid,
+                    health = when {
+                        state.sshdRunning -> ServiceHealth.RUNNING
+                        state.foregroundServiceRunning -> ServiceHealth.WARNING
+                        else -> ServiceHealth.STOPPED
+                    },
+                    detail = if (state.sshdRunning) "PID ${state.sshdPid}" else "Port :$sshPort"
+                ),
+                ServiceItem(
+                    id = "fgs",
+                    name = "DroidDeb ForegroundService",
+                    description = "Persistent Android background host + WakeLock guard",
+                    health = if (state.foregroundServiceRunning) ServiceHealth.RUNNING else ServiceHealth.STOPPED,
+                    detail = if (state.wakeLockHeld) "WakeLock HELD" else "WakeLock OFF"
+                ),
+                ServiceItem(
+                    id = "web",
+                    name = "Laptop Web Control HTTP",
+                    description = "Token-authenticated telemetry & action panel for laptop browser",
+                    port = state.settings.webControlPort,
+                    health = if (state.webControlRunning) ServiceHealth.RUNNING else ServiceHealth.STOPPED,
+                    detail = if (state.webControlRunning) "LAN :${state.settings.webControlPort}" else "Stopped"
+                ),
+                ServiceItem(
+                    id = "gui",
+                    name = "Android X11 Desktop (${state.settings.desktopEnvironment.cliValue.uppercase()})",
+                    description = "Direct Android display via /tmp/.X11-unix (${state.settings.x11Display})",
+                    pid = state.desktopGuiPid,
+                    health = when {
+                        state.desktopGuiRunning -> ServiceHealth.RUNNING
+                        state.x11SocketDetected -> ServiceHealth.STOPPED
+                        else -> ServiceHealth.WARNING
+                    },
+                    detail = if (state.desktopGuiRunning) "DISPLAY=${state.settings.x11Display}" else if (state.x11SocketDetected) "X11 Ready" else "Start Termux:X11"
+                )
+            )
+
+            val (bannerMsg, bannerHealth) = when {
+                !state.telemetry.isSupportedAbi -> "Unrecognized ABI (${state.telemetry.primaryAbi}). Multi-ABI supports arm64-v8a, armeabi-v7a, x86_64, x86." to ServiceHealth.WARNING
+                !state.rootfsStatus.rootfsExists -> "Backend ${state.resolvedBackend.displayName} ready — Debian ${state.settings.debianSuite} (${state.telemetry.debianArch}) rootfs not initialized yet." to ServiceHealth.WARNING
+                state.sshdRunning && state.webControlRunning -> "All core systems nominal • SSH :$sshPort & Laptop Web Control :${state.settings.webControlPort} active." to ServiceHealth.RUNNING
+                state.sshdRunning -> "Debian Mobile Server healthy on SSH :$sshPort (${state.resolvedBackend.cliValue})." to ServiceHealth.RUNNING
+                else -> "Debian ${state.settings.debianSuite} (${state.telemetry.debianArch}) rootfs ready • Standby (${state.resolvedBackend.cliValue})." to ServiceHealth.RUNNING
+            }
+
+            state.copy(
+                services = services,
+                statusBannerMessage = bannerMsg,
+                statusBannerHealth = bannerHealth
+            )
+        }
+    }
+
+    // --- WebControlDelegate implementation for Laptop Web Control Panel ---
+
+    override fun buildStatusJson(): String {
+        val s = _uiState.value
+        val sshPort = s.settings.effectiveSshPort(s.resolvedBackend)
+        val tempJson = s.telemetry.temperatureCelsius?.toString() ?: "null"
+        return """
+            {
+              "product": "${EmbeddedWebControlServer.jsonEscape(CopyrightInfo.PRODUCT_NAME)}",
+              "copyright": "${EmbeddedWebControlServer.jsonEscape(CopyrightInfo.NOTICE_LINE)}",
+              "mode": "${s.settings.executionMode.cliValue}",
+              "backend": "${s.resolvedBackend.cliValue}",
+              "localIp": "${EmbeddedWebControlServer.jsonEscape(s.network.localIp)}",
+              "hostname": "${EmbeddedWebControlServer.jsonEscape(s.network.hostname)}",
+              "sshPort": $sshPort,
+              "webControlPort": ${s.settings.webControlPort},
+              "sshdRunning": ${s.sshdRunning},
+              "sshdPid": ${s.sshdPid ?: "null"},
+              "foregroundServiceRunning": ${s.foregroundServiceRunning},
+              "wakeLockHeld": ${s.wakeLockHeld},
+              "desktopGuiRunning": ${s.desktopGuiRunning},
+              "desktopEnvironment": "${s.settings.desktopEnvironment.cliValue}",
+              "x11SocketDetected": ${s.x11SocketDetected},
+              "rootfsInstalled": ${s.rootfsStatus.rootfsExists},
+              "cpuLoadPercent": ${s.telemetry.cpuLoadPercent},
+              "temperatureCelsius": $tempJson,
+              "memoryUsedMb": ${s.telemetry.memoryUsedMb},
+              "memoryTotalMb": ${s.telemetry.memoryTotalMb},
+              "storageUsedGb": ${s.telemetry.storageUsedGb},
+              "storageTotalGb": ${s.telemetry.storageTotalGb}
+            }
+        """.trimIndent()
+    }
+
+    override fun buildLogsJson(): String {
+        val entries = logStore.snapshot(100)
+        val jsonItems = entries.joinToString(",") { e ->
+            """{"timestamp":"${EmbeddedWebControlServer.jsonEscape(e.timestamp)}","level":"${e.level.name}","tag":"${EmbeddedWebControlServer.jsonEscape(e.tag)}","message":"${EmbeddedWebControlServer.jsonEscape(e.message)}"}"""
+        }
+        return """{"logs":[$jsonItems]}"""
+    }
+
+    override fun buildDoctorJson(): String {
+        val items = _uiState.value.diagnostics.joinToString(",") { d ->
+            """{"id":"${d.id}","title":"${EmbeddedWebControlServer.jsonEscape(d.title)}","value":"${EmbeddedWebControlServer.jsonEscape(d.value)}","severity":"${d.severity.name}"}"""
+        }
+        return """{"checks":[$items]}"""
+    }
+
+    override suspend fun handleAction(action: String): Pair<Boolean, String> = when (action) {
+        "server_start" -> {
+            startMobileServer()
+            true to "Mobile Server (ForegroundService + sshd) start dispatched."
+        }
+        "server_stop" -> {
+            stopMobileServer()
+            true to "Mobile Server stop dispatched."
+        }
+        "gui_start_xfce4" -> {
+            startDesktopGui(DesktopEnvironment.XFCE4)
+            true to "XFCE4 launch dispatched to local Android X11 (${_uiState.value.settings.x11Display})."
+        }
+        "gui_start_lxqt" -> {
+            startDesktopGui(DesktopEnvironment.LXQT)
+            true to "LXQt launch dispatched to local Android X11 (${_uiState.value.settings.x11Display})."
+        }
+        "gui_stop" -> {
+            stopDesktopGui()
+            true to "Android X11 Desktop session stop dispatched."
+        }
+        "doctor_run" -> {
+            refreshAll(runDoctor = true)
+            true to "Doctor diagnostics refreshed."
+        }
+        else -> false to "Unknown or disallowed action: $action"
+    }
+
+    override fun onCleared() {
+        webServer.stop()
+        super.onCleared()
+    }
+}

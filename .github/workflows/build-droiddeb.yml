@@ -1,0 +1,128 @@
+# Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
+# Proprietary & Source-Available License — see LICENSE and COPYRIGHT_NOTICE.md.
+#
+# GitHub Actions CI: Builds static native launchers for ALL Android ABIs
+# (arm64-v8a, armeabi-v7a, x86_64, x86), runs tests, and produces Universal
+# Debug & Release APKs for Android 8.0+ (API 26+).
+
+name: Build DroidDeb Universal APK (Android 8.0+ Multi-ABI)
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-universal:
+    name: Build Multi-ABI Native Launchers + Debug & Release APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify shell script syntax & strict mode
+        run: |
+          set -euo pipefail
+          for f in native/scripts/*.sh app/src/main/assets/scripts/*.sh; do
+            bash -n "$f"
+            grep -q "set -euo pipefail" "$f"
+            echo "Verified: $f"
+          done
+
+      - name: Install Multi-ABI cross-compilers & build static native launchers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            gcc-i686-linux-gnu binutils-i686-linux-gnu \
+            file
+          make -C native all-abis
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            bin="app/src/main/jniLibs/${abi}/libdroiddeb_launcher.so"
+            test -x "$bin"
+            file "$bin"
+          done
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Configure Release Signing (when GitHub Secrets are provided)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYSTORE_BASE64:-}" && -n "${KEYSTORE_PASSWORD:-}" && -n "${KEY_ALIAS:-}" && -n "${KEY_PASSWORD:-}" ]]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > droiddeb-release.jks
+
+            CERT_SHA="${EXPECTED_CERT_SHA256:-}"
+            if [[ -z "$CERT_SHA" ]]; then
+              CERT_SHA="$(keytool -list -v -keystore droiddeb-release.jks -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" \
+                | awk '/SHA256:/ { gsub(/:/, "", $2); print toupper($2); exit }')"
+            fi
+
+            cat > keystore.properties <<EOF
+          storeFile=droiddeb-release.jks
+          storePassword=${KEYSTORE_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASSWORD}
+          expectedCertSha256=${CERT_SHA}
+          EOF
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured (SHA-256 pinned to IntegrityChecker)."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "GitHub Secrets for release signing not configured; Release APK will be built unsigned."
+          fi
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build Universal Debug & Release APKs (Android 8.0+ / Multi-ABI)
+        run: gradle assembleDebug assembleRelease --stacktrace
+
+      - name: Collect APKs, Multi-ABI launchers & SHA-256 checksums
+        run: |
+          set -euo pipefail
+          mkdir -p dist/launchers
+          cp app/build/outputs/apk/debug/app-debug.apk dist/DroidDeb-universal-debug.apk
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/DroidDeb-universal-release-signed.apk
+          else
+            cp app/build/outputs/apk/release/app-release-unsigned.apk dist/DroidDeb-universal-release-unsigned.apk
+          fi
+          cp native/build/droiddeb-launcher-* dist/launchers/
+          (cd dist && sha256sum DroidDeb-universal-*.apk launchers/* > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Cleanup temporary keystore secrets
+        if: always()
+        run: rm -f droiddeb-release.jks keystore.properties
+
+      - name: Upload DroidDeb Universal APKs & Launchers
+        uses: actions/upload-artifact@v4
+        with:
+          name: droiddeb-universal-apks
+          path: dist/
+          retention-days: 30

@@ -1,0 +1,401 @@
+/*
+ * Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
+ * Proprietary & Source-Available License — see LICENSE and COPYRIGHT_NOTICE.md.
+ */
+
+package com.droiddeb.app.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.droiddeb.app.core.ServiceHealth
+import com.droiddeb.app.ui.theme.DroidDebColors
+import com.droiddeb.app.ui.theme.DroidDebShapes
+
+@Composable
+fun CrimsonCard(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = DroidDebShapes.Card,
+        color = DroidDebColors.SurfaceCard,
+        border = BorderStroke(1.dp, DroidDebColors.BorderSubtle)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            if (title != null || trailing != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (title != null) {
+                            Text(text = title, style = MaterialTheme.typography.titleMedium)
+                        }
+                        if (subtitle != null) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(text = subtitle, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (trailing != null) {
+                        Spacer(Modifier.width(8.dp))
+                        trailing()
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+fun StatusBanner(
+    message: String,
+    health: ServiceHealth,
+    modifier: Modifier = Modifier
+) {
+    val (dotColor, bgColor, borderColor) = when (health) {
+        ServiceHealth.RUNNING -> Triple(
+            DroidDebColors.StatusHealthy,
+            DroidDebColors.StatusHealthyFill,
+            DroidDebColors.StatusHealthy.copy(alpha = 0.45f)
+        )
+        ServiceHealth.WARNING -> Triple(
+            DroidDebColors.StatusWarning,
+            DroidDebColors.StatusWarningFill,
+            DroidDebColors.StatusWarning.copy(alpha = 0.45f)
+        )
+        ServiceHealth.ERROR -> Triple(
+            DroidDebColors.StatusError,
+            DroidDebColors.StatusErrorFill,
+            DroidDebColors.StatusError.copy(alpha = 0.55f)
+        )
+        ServiceHealth.STOPPED -> Triple(
+            DroidDebColors.DebianCrimsonBright,
+            DroidDebColors.DebianSoftFill,
+            DroidDebColors.BorderSubtle
+        )
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(DroidDebShapes.Card)
+            .background(bgColor)
+            .border(1.dp, borderColor, DroidDebShapes.Card)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = DroidDebColors.TextPrimary
+        )
+    }
+}
+
+@Composable
+fun StatusBadge(
+    label: String,
+    color: Color,
+    fillColor: Color = DroidDebColors.SurfaceElevated
+) {
+    Row(
+        modifier = Modifier
+            .clip(DroidDebShapes.Control)
+            .background(fillColor)
+            .border(1.dp, color.copy(alpha = 0.45f), DroidDebShapes.Control)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun TelemetryMetricCard(
+    label: String,
+    value: String,
+    sublabel: String,
+    progress: Float,
+    accentColor: Color = DroidDebColors.DebianCrimsonBright,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = DroidDebShapes.Card,
+        color = DroidDebColors.SurfaceCard,
+        border = BorderStroke(1.dp, DroidDebColors.BorderSubtle)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(text = label, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = value,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = DroidDebColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = sublabel,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(10.dp))
+            CrimsonProgressBar(progress = progress, color = accentColor)
+        }
+    }
+}
+
+@Composable
+fun CrimsonProgressBar(
+    progress: Float,
+    color: Color = DroidDebColors.DebianCrimson,
+    modifier: Modifier = Modifier
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(7.dp)
+            .clip(DroidDebShapes.Control)
+            .background(DroidDebColors.SurfaceElevated)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(clamped)
+                .height(7.dp)
+                .clip(DroidDebShapes.Control)
+                .background(color)
+        )
+    }
+}
+
+@Composable
+fun CrimsonPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = DroidDebShapes.Control,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = DroidDebColors.DebianCrimson,
+            contentColor = DroidDebColors.TextPrimary,
+            disabledContainerColor = DroidDebColors.SurfaceElevated,
+            disabledContentColor = DroidDebColors.TextMuted
+        ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        if (icon != null) {
+            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text = text, style = MaterialTheme.typography.titleSmall, color = DroidDebColors.TextPrimary)
+    }
+}
+
+@Composable
+fun CrimsonSecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = DroidDebShapes.Control,
+        border = BorderStroke(1.dp, DroidDebColors.BorderSubtle),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = DroidDebColors.SurfaceElevated,
+            contentColor = DroidDebColors.TextPrimary
+        ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        if (icon != null) {
+            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text = text, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+@Composable
+fun SelectableChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (selected) DroidDebColors.DebianSoftFill else DroidDebColors.SurfaceElevated
+    val border = if (selected) DroidDebColors.DebianCrimsonBright else DroidDebColors.BorderSubtle
+    val textColor = if (selected) DroidDebColors.TextPrimary else DroidDebColors.TextSecondary
+
+    Box(
+        modifier = modifier
+            .clip(DroidDebShapes.Control)
+            .background(bg)
+            .border(1.dp, border, DroidDebShapes.Control)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = textColor,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun CopyableCommandBox(
+    label: String,
+    command: String,
+    modifier: Modifier = Modifier
+) {
+    val clipboard = LocalClipboardManager.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(text = label, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(DroidDebShapes.Control)
+                .background(DroidDebColors.BgSidebar)
+                .border(1.dp, DroidDebColors.BorderSubtle, DroidDebShapes.Control)
+                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = command,
+                style = MaterialTheme.typography.labelSmall,
+                color = DroidDebColors.TextPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = { clipboard.setText(AnnotatedString(command)) },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy $label",
+                    tint = DroidDebColors.DebianCrimsonBright,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun KeyValueRow(
+    key: String,
+    value: String,
+    copyable: Boolean = false
+) {
+    val clipboard = LocalClipboardManager.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = key, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium,
+                color = DroidDebColors.TextPrimary
+            )
+            if (copyable) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy $key",
+                    tint = DroidDebColors.DebianCrimsonBright,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clickable { clipboard.setText(AnnotatedString(value)) }
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
+-->
+<resources>
+    <string name="app_name">DroidDeb</string>
+    <string name="notification_channel_name">DroidDeb Mobile Server</string>
+    <string name="notification_channel_desc">Persistent status for Debian arm64 SSH server, background daemons, and Laptop Web Control</string>
+</resources>
