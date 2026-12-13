@@ -272,18 +272,18 @@ class RootfsInstaller(
                             }
                             entry.isSymbolicLink -> {
                                 outFile.parentFile?.mkdirs()
-                                runCatching { Os.unlink(outFile.absolutePath) }
+                                runCatching { Os.remove(outFile.absolutePath) }
                                 runCatching { Os.symlink(entry.linkName, outFile.absolutePath) }
                             }
                             entry.isLink -> {
                                 outFile.parentFile?.mkdirs()
                                 val target = File(destDir, entry.linkName.trimStart('/').removePrefix("./"))
-                                runCatching { Os.unlink(outFile.absolutePath) }
+                                runCatching { Os.remove(outFile.absolutePath) }
                                 runCatching { Os.link(target.absolutePath, outFile.absolutePath) }
                             }
                             entry.isFile -> {
                                 outFile.parentFile?.mkdirs()
-                                runCatching { Os.unlink(outFile.absolutePath) }
+                                runCatching { Os.remove(outFile.absolutePath) }
                                 FileOutputStream(outFile).use { fos ->
                                     var n: Int
                                     while (tarIn.read(buf).also { n = it } != -1) {
@@ -316,7 +316,7 @@ class RootfsInstaller(
         // Helper: safely unlink dangling symlinks before writing regular files
         fun writeRegularFile(file: File, content: String) {
             file.parentFile?.mkdirs()
-            runCatching { Os.unlink(file.absolutePath) }
+            runCatching { Os.remove(file.absolutePath) }
             if (file.exists()) file.delete()
             file.writeText(content)
         }
