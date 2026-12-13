@@ -145,15 +145,13 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             val currentSettings = settingsRepo.settings.value
             val tel = metrics.collectTelemetry()
             val hw = hardwareMonitor.collect()
-            val suOk = engine.detectSuAvailable()
+            val suOk = engine.detectSuAvailable(forceRecheck = false)
             val prootOk = engine.detectProotPath() != null
             val launcherOk = engine.isLauncherBinaryReady()
             val backend = engine.resolveBackend(currentSettings.executionMode, suOk)
-            val rootfs = engine.inspectRootfs(backend, currentSettings)
-            val hasBookworm = engine.isSuiteInstalled(backend, currentSettings, "bookworm")
-            val hasTrixie = engine.isSuiteInstalled(backend, currentSettings, "trixie")
-            val sshPid = DroidDebForegroundService.sshdPid.value ?: engine.querySshServerPid(backend, currentSettings)
-            val guiPid = engine.queryDesktopGuiPid(backend, currentSettings, currentSettings.desktopEnvironment)
+            val snapshot = engine.inspectRuntimeSnapshot(backend, currentSettings)
+            val sshPid = DroidDebForegroundService.sshdPid.value ?: snapshot.sshdPid
+            val guiPid = snapshot.desktopGuiPid
             val x11Ready = engine.detectX11SocketDirectory() != null
             val net = metrics.collectNetworkInfo(
                 currentSettings.effectiveSshPort(backend),
@@ -164,7 +162,13 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             var diagnostics = _uiState.value.diagnostics
             var integrity = _uiState.value.integrityReport
             if (runDoctor || diagnostics.isEmpty()) {
-                val (checks, rep) = engine.runDoctorDiagnostics(tel, hw, currentSettings, webServer.isRunning.value)
+                val (checks, rep) = engine.runDoctorDiagnostics(
+                    telemetry = tel,
+                    hardware = hw,
+                    settings = currentSettings,
+                    webControlRunning = webServer.isRunning.value,
+                    precomputedSnapshot = snapshot
+                )
                 diagnostics = checks
                 integrity = rep
             }
@@ -178,9 +182,9 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                     prootAvailable = prootOk,
                     launcherBinaryReady = launcherOk,
                     resolvedBackend = backend,
-                    rootfsStatus = rootfs,
-                    bookwormInstalled = hasBookworm,
-                    trixieInstalled = hasTrixie,
+                    rootfsStatus = snapshot.rootfsStatus,
+                    bookwormInstalled = snapshot.bookwormInstalled,
+                    trixieInstalled = snapshot.trixieInstalled,
                     sshdPid = sshPid,
                     sshdRunning = sshPid != null,
                     desktopGuiPid = guiPid,
@@ -571,33 +575,75 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         val s = _uiState.value
         val sshPort = s.settings.effectiveSshPort(s.resolvedBackend)
         val tempJson = s.telemetry.temperatureCelsius?.toString() ?: "null"
+        val batTempJson = s.telemetry.batteryTempCelsius?.toString() ?: "null"
         val tsIp = s.hardware.tailscaleIp?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"
         val usbIp = s.hardware.usbTetheringIp?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"
+        val wifiIp = s.hardware.wifiIp?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"
+        val servicesJson = s.services.joinToString(",") { svc ->
+            """{"id":"${svc.id}","name":"${EmbeddedWebControlServer.jsonEscape(svc.name)}","description":"${EmbeddedWebControlServer.jsonEscape(svc.description)}","health":"${svc.health.name}","detail":"${EmbeddedWebControlServer.jsonEscape(svc.detail)}","port":${svc.port ?: "null"},"pid":${svc.pid ?: "null"}}"""
+        }
+        val usbJson = s.hardware.usbDevices.joinToString(",") { dev ->
+            """{"name":"${EmbeddedWebControlServer.jsonEscape(dev.displayName)}","vid":${dev.vendorId},"pid":${dev.productId},"granted":${dev.hasPermission}}"""
+        }
         return """
             {
               "product": "${EmbeddedWebControlServer.jsonEscape(CopyrightInfo.PRODUCT_NAME)}",
               "copyright": "${EmbeddedWebControlServer.jsonEscape(CopyrightInfo.NOTICE_LINE)}",
+              "deviceModel": "${EmbeddedWebControlServer.jsonEscape(s.telemetry.deviceModel)}",
+              "androidVersion": "${EmbeddedWebControlServer.jsonEscape(s.telemetry.androidVersion)}",
+              "uptime": "${EmbeddedWebControlServer.jsonEscape(s.telemetry.uptimeFormatted)}",
+              "cpuCores": ${Runtime.getRuntime().availableProcessors()},
+              "primaryAbi": "${EmbeddedWebControlServer.jsonEscape(s.telemetry.primaryAbi)}",
               "mode": "${s.settings.executionMode.cliValue}",
               "backend": "${s.resolvedBackend.cliValue}",
               "suite": "${s.settings.debianSuite}",
               "arch": "${s.telemetry.debianArch}",
               "localIp": "${EmbeddedWebControlServer.jsonEscape(s.network.localIp)}",
+              "wifiConnected": ${s.hardware.wifiConnected},
+              "wifiIp": $wifiIp,
+              "tailscaleConnected": ${s.hardware.tailscaleConnected},
               "tailscaleIp": $tsIp,
+              "usbHostSupported": ${s.hardware.usbHostSupported},
               "usbTetheringIp": $usbIp,
-              "usbOtgDevices": ${s.hardware.usbDevices.size},
+              "usbDevices": [$usbJson],
               "bluetoothEnabled": ${s.hardware.bluetoothEnabled},
+              "pairedBluetoothCount": ${s.hardware.pairedBluetoothDevices.size},
               "hostname": "${EmbeddedWebControlServer.jsonEscape(s.network.hostname)}",
+              "containerUser": "${EmbeddedWebControlServer.jsonEscape(s.settings.containerUser)}",
               "sshPort": $sshPort,
               "webControlPort": ${s.settings.webControlPort},
               "sshdRunning": ${s.sshdRunning},
               "sshdPid": ${s.sshdPid ?: "null"},
               "foregroundServiceRunning": ${s.foregroundServiceRunning},
+              "wakeLockEnabled": ${s.settings.wakeLockEnabled},
               "wakeLockHeld": ${s.wakeLockHeld},
               "desktopGuiRunning": ${s.desktopGuiRunning},
               "desktopEnvironment": "${s.settings.desktopEnvironment.cliValue}",
-              "rootfsInstalled": ${s.rootfsStatus.rootfsExists},
+              "x11SocketDetected": ${s.x11SocketDetected},
+              "statusBanner": "${EmbeddedWebControlServer.jsonEscape(s.statusBannerMessage)}",
+              "rootfs": {
+                "installed": ${s.rootfsStatus.rootfsExists},
+                "suite": "${s.settings.debianSuite}",
+                "bookwormInstalled": ${s.bookwormInstalled},
+                "trixieInstalled": ${s.trixieInstalled},
+                "hasAidInet": ${s.rootfsStatus.hasAidInet},
+                "hasAidNetRaw": ${s.rootfsStatus.hasAidNetRaw},
+                "hasAptSandboxFix": ${s.rootfsStatus.hasAptSandboxFix},
+                "hasResolvConf": ${s.rootfsStatus.hasResolvConf},
+                "hasDefaultUser": ${s.rootfsStatus.hasDefaultUser},
+                "installInProgress": ${s.installProgress.inProgress},
+                "installStage": "${EmbeddedWebControlServer.jsonEscape(s.installProgress.stage)}",
+                "installProgress": ${s.installProgress.progress},
+                "installDetail": "${EmbeddedWebControlServer.jsonEscape(s.installProgress.detail)}"
+              },
+              "services": [$servicesJson],
               "cpuLoadPercent": ${s.telemetry.cpuLoadPercent},
               "temperatureCelsius": $tempJson,
+              "batteryTempCelsius": $batTempJson,
+              "batteryPercent": ${s.telemetry.batteryPercent},
+              "batteryStatus": "${EmbeddedWebControlServer.jsonEscape(s.telemetry.batteryStatus)}",
+              "netDownKbPerSec": ${s.telemetry.netDownKbPerSec},
+              "netUpKbPerSec": ${s.telemetry.netUpKbPerSec},
               "memoryUsedMb": ${s.telemetry.memoryUsedMb},
               "memoryTotalMb": ${s.telemetry.memoryTotalMb},
               "storageUsedGb": ${s.telemetry.storageUsedGb},
@@ -624,11 +670,11 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
     override suspend fun handleAction(action: String): Pair<Boolean, String> = when (action) {
         "server_start" -> {
             startMobileServer()
-            true to "Mobile Server (ForegroundService + sshd) start dispatched."
+            true to "Mobile Server (ForegroundService + sshd) started."
         }
         "server_stop" -> {
             stopMobileServer()
-            true to "Mobile Server stop dispatched."
+            true to "Mobile Server stopped."
         }
         "gui_start_xfce4" -> {
             startDesktopGui(DesktopEnvironment.XFCE4)
@@ -640,7 +686,47 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         }
         "gui_stop" -> {
             stopDesktopGui()
-            true to "Android X11 Desktop session stop dispatched."
+            true to "Android X11 Desktop stopped."
+        }
+        "install_bookworm" -> {
+            downloadAndInstallDebian("bookworm")
+            true to "Started 1-Click download & install for Debian 12 (Bookworm)."
+        }
+        "install_trixie" -> {
+            downloadAndInstallDebian("trixie")
+            true to "Started 1-Click download & install for Debian 13 (Trixie)."
+        }
+        "apply_compat" -> {
+            applyAndroidCompatLayer()
+            true to "Applying Android compatibility layer..."
+        }
+        "suite_bookworm" -> {
+            setDebianSuite("bookworm")
+            true to "Switched active suite to Debian 12 (Bookworm)."
+        }
+        "suite_trixie" -> {
+            setDebianSuite("trixie")
+            true to "Switched active suite to Debian 13 (Trixie)."
+        }
+        "mode_auto" -> {
+            setExecutionMode(ExecutionMode.AUTO)
+            true to "Execution mode set to Auto."
+        }
+        "mode_root" -> {
+            setExecutionMode(ExecutionMode.ROOT)
+            true to "Execution mode set to Root."
+        }
+        "mode_nonroot" -> {
+            setExecutionMode(ExecutionMode.NON_ROOT)
+            true to "Execution mode set to Non-Root."
+        }
+        "wakelock_on" -> {
+            toggleWakeLock(true)
+            true to "WakeLock enabled."
+        }
+        "wakelock_off" -> {
+            toggleWakeLock(false)
+            true to "WakeLock disabled."
         }
         "doctor_run" -> {
             refreshAll(runDoctor = true)

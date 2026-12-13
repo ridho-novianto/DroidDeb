@@ -9,10 +9,12 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.TrafficStats
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.os.SystemClock
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -21,6 +23,9 @@ class SystemMetricsCollector(private val context: Context) {
 
     private var prevIdle: Long = 0L
     private var prevTotal: Long = 0L
+    private var prevRxBytes: Long = -1L
+    private var prevTxBytes: Long = -1L
+    private var prevNetSampleMs: Long = 0L
 
     fun collectTelemetry(): SystemTelemetry {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -45,9 +50,19 @@ class SystemMetricsCollector(private val context: Context) {
             abis.any { it.equals(supported, ignoreCase = true) }
         }
 
+        val battery = readBatterySnapshot()
+        val (downKb, upKb) = readNetworkThroughputKb()
+        val cpuTemp = readCpuThermalCelsius() ?: battery.tempCelsius
+
         return SystemTelemetry(
             cpuLoadPercent = readCpuLoadPercent(),
-            temperatureCelsius = readDeviceTemperatureCelsius(),
+            temperatureCelsius = cpuTemp,
+            batteryTempCelsius = battery.tempCelsius,
+            batteryPercent = battery.percent,
+            batteryStatus = battery.statusLabel,
+            netDownKbPerSec = downKb,
+            netUpKbPerSec = upKb,
+            uptimeFormatted = formatUptime(SystemClock.elapsedRealtime()),
             memoryUsedMb = usedMb,
             memoryTotalMb = totalMb,
             storageUsedGb = usedGb,
@@ -114,31 +129,84 @@ class SystemMetricsCollector(private val context: Context) {
         }
     }
 
-    private fun readDeviceTemperatureCelsius(): Float? {
-        // Try sysfs thermal zones first
+    private data class BatterySnapshot(
+        val percent: Int,
+        val statusLabel: String,
+        val tempCelsius: Float?
+    )
+
+    private fun readBatterySnapshot(): BatterySnapshot {
+        return try {
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val pct = if (level >= 0 && scale > 0) ((level * 100) / scale).coerceIn(0, 100) else 0
+            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val label = when (status) {
+                BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
+                BatteryManager.BATTERY_STATUS_FULL -> "Full"
+                BatteryManager.BATTERY_STATUS_DISCHARGING -> "Discharging"
+                BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Plugged"
+                else -> "On battery"
+            }
+            val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+            val temp = if (tenths != Int.MIN_VALUE && tenths > 0) tenths / 10f else null
+            BatterySnapshot(pct, label, temp)
+        } catch (_: Exception) {
+            BatterySnapshot(0, "Unknown", null)
+        }
+    }
+
+    private fun readNetworkThroughputKb(): Pair<Float, Float> {
+        val now = SystemClock.elapsedRealtime()
+        val rx = TrafficStats.getTotalRxBytes()
+        val tx = TrafficStats.getTotalTxBytes()
+        if (rx == TrafficStats.UNSUPPORTED.toLong() || tx == TrafficStats.UNSUPPORTED.toLong()) {
+            return 0f to 0f
+        }
+        if (prevRxBytes < 0L || prevNetSampleMs <= 0L) {
+            prevRxBytes = rx
+            prevTxBytes = tx
+            prevNetSampleMs = now
+            return 0f to 0f
+        }
+        val elapsedSec = ((now - prevNetSampleMs) / 1000f).coerceAtLeast(0.5f)
+        val downKb = (((rx - prevRxBytes).coerceAtLeast(0L)) / 1024f) / elapsedSec
+        val upKb = (((tx - prevTxBytes).coerceAtLeast(0L)) / 1024f) / elapsedSec
+        prevRxBytes = rx
+        prevTxBytes = tx
+        prevNetSampleMs = now
+        return downKb to upKb
+    }
+
+    private fun readCpuThermalCelsius(): Float? {
         val thermalDir = File("/sys/class/thermal")
         if (thermalDir.isDirectory) {
             val zones = thermalDir.listFiles { f -> f.name.startsWith("thermal_zone") }.orEmpty()
             for (zone in zones) {
                 try {
                     val type = File(zone, "type").readText().trim().lowercase()
-                    if (type.contains("cpu") || type.contains("soc") || type.contains("tsens") || type.contains("battery")) {
+                    if (type.contains("cpu") || type.contains("soc") || type.contains("tsens")) {
                         val raw = File(zone, "temp").readText().trim().toFloatOrNull() ?: continue
                         val celsius = if (raw > 1000f) raw / 1000f else if (raw > 150f) raw / 10f else raw
                         if (celsius in 10f..110f) return celsius
                     }
                 } catch (_: Exception) {
-                    // Ignore restricted sysfs nodes
                 }
             }
         }
-        // Fallback to Android BatteryManager temperature (always accessible without root)
-        return try {
-            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
-            if (tenths != Int.MIN_VALUE && tenths > 0) tenths / 10f else null
-        } catch (_: Exception) {
-            null
+        return null
+    }
+
+    private fun formatUptime(elapsedMs: Long): String {
+        val totalMin = (elapsedMs / 60_000L).coerceAtLeast(0L)
+        val days = totalMin / (60L * 24L)
+        val hours = (totalMin % (60L * 24L)) / 60L
+        val mins = totalMin % 60L
+        return when {
+            days > 0L -> "up ${days}d ${hours}h"
+            hours > 0L -> "up ${hours}h ${mins}m"
+            else -> "up ${mins}m"
         }
     }
 

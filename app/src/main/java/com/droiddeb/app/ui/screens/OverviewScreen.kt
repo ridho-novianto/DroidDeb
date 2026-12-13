@@ -89,7 +89,7 @@ fun OverviewScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${tel.androidVersion} • ${tel.primaryAbi} (${tel.debianArch})",
+                        text = "${tel.androidVersion} • ${tel.uptimeFormatted} • ${tel.primaryAbi}",
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -180,16 +180,16 @@ fun OverviewScreen(
             )
         }
 
-        // 4. 2x2 Telemetry Grid
+        // 4. 6-Card Telemetry Grid (CPU, Temp, Network, Battery, Memory, Storage)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val cpuPct = tel.cpuLoadPercent
             TelemetryMetricCard(
-                label = "CPU Load",
-                value = String.format(Locale.US, "%.1f%%", cpuPct),
-                sublabel = "${Runtime.getRuntime().availableProcessors()} cores",
+                label = "CPU load",
+                value = String.format(Locale.US, "%.0f%%", cpuPct),
+                sublabel = "DroidDeb • ${Runtime.getRuntime().availableProcessors()} cores",
                 progress = (cpuPct / 100f).coerceIn(0f, 1f),
                 accentColor = if (cpuPct > 85f) DroidDebColors.StatusError else DroidDebColors.DebianCrimsonBright,
                 modifier = Modifier.weight(1f)
@@ -198,7 +198,11 @@ fun OverviewScreen(
             TelemetryMetricCard(
                 label = "Temperature",
                 value = if (temp != null) String.format(Locale.US, "%.1f°C", temp) else "N/A",
-                sublabel = if (temp != null && temp > 45f) "Warm" else "Nominal",
+                sublabel = if (tel.batteryTempCelsius != null) {
+                    String.format(Locale.US, "bat %.1f°C • %s", tel.batteryTempCelsius, if ((temp ?: 0f) > 45f) "warm" else "normal")
+                } else {
+                    if (temp != null && temp > 45f) "Warm" else "Normal"
+                },
                 progress = ((temp ?: 30f) / 80f).coerceIn(0f, 1f),
                 accentColor = when {
                     temp == null -> DroidDebColors.TextMuted
@@ -215,19 +219,47 @@ fun OverviewScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             TelemetryMetricCard(
+                label = "Network",
+                value = String.format(Locale.US, "↓ %.0f KB/s", tel.netDownKbPerSec),
+                sublabel = String.format(Locale.US, "↑ %.0f KB/s • whole phone", tel.netUpKbPerSec),
+                progress = (tel.netDownKbPerSec / 512f).coerceIn(0.05f, 1f),
+                accentColor = DroidDebColors.StatusHealthy,
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricCard(
+                label = "Battery",
+                value = "${tel.batteryPercent}%",
+                sublabel = tel.batteryStatus,
+                progress = (tel.batteryPercent / 100f).coerceIn(0f, 1f),
+                accentColor = when {
+                    tel.batteryPercent < 20 -> DroidDebColors.StatusError
+                    tel.batteryPercent < 40 -> DroidDebColors.StatusWarning
+                    else -> DroidDebColors.StatusHealthy
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val memUsedGb = tel.memoryUsedMb / 1024f
+            val memTotalGb = tel.memoryTotalMb / 1024f
+            TelemetryMetricCard(
                 label = "Memory in use",
-                value = "${tel.memoryUsedMb} MB",
-                sublabel = "of ${tel.memoryTotalMb} MB",
+                value = String.format(Locale.US, "%.1f / %.1f GB", memUsedGb, memTotalGb),
+                sublabel = String.format(Locale.US, "%.1f GB free", (memTotalGb - memUsedGb).coerceAtLeast(0f)),
                 progress = tel.memoryRatio,
-                accentColor = if (tel.memoryRatio > 0.85f) DroidDebColors.StatusWarning else DroidDebColors.DebianCrimson,
+                accentColor = if (tel.memoryRatio > 0.85f) DroidDebColors.StatusWarning else DroidDebColors.StatusHealthy,
                 modifier = Modifier.weight(1f)
             )
             TelemetryMetricCard(
                 label = "Storage in use",
-                value = String.format(Locale.US, "%.1f GB", tel.storageUsedGb),
-                sublabel = String.format(Locale.US, "of %.1f GB", tel.storageTotalGb),
+                value = String.format(Locale.US, "%.1f / %.1f GB", tel.storageUsedGb, tel.storageTotalGb),
+                sublabel = String.format(Locale.US, "%.1f GB free", (tel.storageTotalGb - tel.storageUsedGb).coerceAtLeast(0f)),
                 progress = tel.storageRatio,
-                accentColor = if (tel.storageRatio > 0.90f) DroidDebColors.StatusError else DroidDebColors.DebianCrimsonBright,
+                accentColor = if (tel.storageRatio > 0.90f) DroidDebColors.StatusError else DroidDebColors.StatusHealthy,
                 modifier = Modifier.weight(1f)
             )
         }

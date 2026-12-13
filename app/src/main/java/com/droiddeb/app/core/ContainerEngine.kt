@@ -26,6 +26,17 @@ class ContainerEngine(
     val stateDirNonRoot: File = File(context.filesDir, "run")
     val nativeLauncherFile: File = File(context.applicationInfo.nativeLibraryDir, "libdroiddeb_launcher.so")
 
+    @Volatile
+    private var cachedSuAvailable: Boolean? = null
+
+    data class ContainerRuntimeSnapshot(
+        val rootfsStatus: RootfsCompatStatus,
+        val bookwormInstalled: Boolean,
+        val trixieInstalled: Boolean,
+        val sshdPid: Int?,
+        val desktopGuiPid: Int?
+    )
+
     fun ensureScriptsDeployed() {
         scriptsDir.mkdirs()
         nonRootBaseDir.mkdirs()
@@ -45,9 +56,77 @@ class ContainerEngine(
         }
     }
 
-    suspend fun detectSuAvailable(): Boolean {
+    suspend fun detectSuAvailable(forceRecheck: Boolean = false): Boolean {
+        if (!forceRecheck) {
+            cachedSuAvailable?.let { return it }
+        }
         val result = commandRunner.run(listOf("su", "-c", "id -u"), timeoutSeconds = 5L)
-        return result.isSuccess && result.stdout.lines().any { it.trim() == "0" }
+        val ok = result.isSuccess && result.stdout.lines().any { it.trim() == "0" }
+        cachedSuAvailable = ok
+        return ok
+    }
+
+    /**
+     * Collects rootfs compat, bookworm/trixie presence, sshd PID, and desktop GUI PID
+     * in a SINGLE batched su call (Root mode) or direct Java File reads (Non-Root mode)
+     * so Magisk/KernelSU never spams "granted superuser rights" toasts.
+     */
+    suspend fun inspectRuntimeSnapshot(
+        backend: ResolvedBackend,
+        settings: AppSettings
+    ): ContainerRuntimeSnapshot = withContext(Dispatchers.IO) {
+        val activePath = settings.effectiveRootfsPath(backend, settings.debianSuite)
+        val bookwormPath = settings.effectiveRootfsPath(backend, "bookworm")
+        val trixiePath = settings.effectiveRootfsPath(backend, "trixie")
+        val stateDir = stateDirFor(backend)
+        val sshPidFile = "$stateDir/sshd.pid"
+        val guiPidFile = "$stateDir/gui-${settings.desktopEnvironment.cliValue}.pid"
+
+        if (backend == ResolvedBackend.ROOT) {
+            val escActive = CommandRunner.shellEscape(activePath)
+            val escBook = CommandRunner.shellEscape(bookwormPath)
+            val escTrix = CommandRunner.shellEscape(trixiePath)
+            val escSshPid = CommandRunner.shellEscape(sshPidFile)
+            val escGuiPid = CommandRunner.shellEscape(guiPidFile)
+            val script = """
+                echo "EXISTS=$( [ -d $escActive/etc ] && echo 1 || echo 0 )"
+                echo "BOOKWORM=$( [ -d $escBook/etc ] && echo 1 || echo 0 )"
+                echo "TRIXIE=$( [ -d $escTrix/etc ] && echo 1 || echo 0 )"
+                echo "AID_INET=$( grep -q '^aid_inet:x:3003:' $escActive/etc/group 2>/dev/null && echo 1 || echo 0 )"
+                echo "AID_NET_RAW=$( grep -q '^aid_net_raw:x:3004:' $escActive/etc/group 2>/dev/null && echo 1 || echo 0 )"
+                echo "APT_FIX=$( grep -q 'APT::Sandbox::User' $escActive/etc/apt/apt.conf.d/99droiddeb-sandbox 2>/dev/null && echo 1 || echo 0 )"
+                echo "RESOLV=$( [ -s $escActive/etc/resolv.conf ] && echo 1 || echo 0 )"
+                echo "USER=$( grep -q "^${settings.containerUser}:" $escActive/etc/passwd 2>/dev/null && echo 1 || echo 0 )"
+                SSHP=""; if [ -f $escSshPid ]; then P=$(cat $escSshPid 2>/dev/null); kill -0 "${'$'}P" 2>/dev/null && SSHP="${'$'}P"; fi; echo "SSHPID=${'$'}SSHP"
+                GUIP=""; if [ -f $escGuiPid ]; then P=$(cat $escGuiPid 2>/dev/null); kill -0 "${'$'}P" 2>/dev/null && GUIP="${'$'}P"; fi; echo "GUIPID=${'$'}GUIP"
+            """.trimIndent()
+            val res = commandRunner.run(listOf("sh", "-c", script), asRoot = true, timeoutSeconds = 8L)
+            val map = parseKeyValues(res.stdout)
+            ContainerRuntimeSnapshot(
+                rootfsStatus = RootfsCompatStatus(
+                    rootfsExists = map["EXISTS"] == "1",
+                    suite = settings.debianSuite,
+                    hasAidInet = map["AID_INET"] == "1",
+                    hasAidNetRaw = map["AID_NET_RAW"] == "1",
+                    hasAptSandboxFix = map["APT_FIX"] == "1",
+                    hasResolvConf = map["RESOLV"] == "1",
+                    hasDefaultUser = map["USER"] == "1"
+                ),
+                bookwormInstalled = map["BOOKWORM"] == "1",
+                trixieInstalled = map["TRIXIE"] == "1",
+                sshdPid = map["SSHPID"]?.toIntOrNull(),
+                desktopGuiPid = map["GUIPID"]?.toIntOrNull()
+            )
+        } else {
+            val rootfsStatus = inspectRootfs(backend, settings)
+            ContainerRuntimeSnapshot(
+                rootfsStatus = rootfsStatus,
+                bookwormInstalled = File(bookwormPath, "etc").isDirectory,
+                trixieInstalled = File(trixiePath, "etc").isDirectory,
+                sshdPid = querySshServerPid(backend, settings),
+                desktopGuiPid = queryDesktopGuiPid(backend, settings, settings.desktopEnvironment)
+            )
+        }
     }
 
     suspend fun detectProotPath(): String? {
@@ -467,13 +546,14 @@ class ContainerEngine(
         telemetry: SystemTelemetry,
         hardware: HardwareConnectivityState,
         settings: AppSettings,
-        webControlRunning: Boolean
+        webControlRunning: Boolean,
+        precomputedSnapshot: ContainerRuntimeSnapshot? = null
     ): Pair<List<DiagnosticCheck>, IntegrityReport> {
-        val suOk = detectSuAvailable()
+        val suOk = detectSuAvailable(forceRecheck = false)
         val prootPath = detectProotPath()
         val launcherReady = isLauncherBinaryReady()
         val backend = resolveBackend(settings.executionMode, suOk)
-        val rootfsStatus = inspectRootfs(backend, settings)
+        val rootfsStatus = precomputedSnapshot?.rootfsStatus ?: inspectRootfs(backend, settings)
         val x11Dir = detectX11SocketDirectory()
         val sshPort = settings.effectiveSshPort(backend)
         val sshListening = isLocalPortOpen(sshPort)

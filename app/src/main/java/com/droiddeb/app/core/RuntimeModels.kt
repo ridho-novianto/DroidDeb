@@ -75,6 +75,12 @@ data class ServiceItem(
 data class SystemTelemetry(
     val cpuLoadPercent: Float = 0f,
     val temperatureCelsius: Float? = null,
+    val batteryTempCelsius: Float? = null,
+    val batteryPercent: Int = 0,
+    val batteryStatus: String = "Unknown",
+    val netDownKbPerSec: Float = 0f,
+    val netUpKbPerSec: Float = 0f,
+    val uptimeFormatted: String = "up 0m",
     val memoryUsedMb: Long = 0L,
     val memoryTotalMb: Long = 0L,
     val storageUsedGb: Float = 0f,

@@ -195,10 +195,10 @@ class RootfsInstaller(
             val moveRes = commandRunner.run(
                 command = listOf(
                     "sh", "-c",
-                    "mkdir -p $escTarget && cp -a $escStage/. $escTarget/ && rm -rf $escStage"
+                    "rm -rf $escTarget && mkdir -p $escTarget && cp -a $escStage/. $escTarget/ && rm -rf $escStage"
                 ),
                 asRoot = true,
-                timeoutSeconds = 120L
+                timeoutSeconds = 180L
             )
             if (!moveRes.isSuccess) {
                 return Result.failure(IllegalStateException("Root deploy failed: ${moveRes.stderr}"))
@@ -272,18 +272,18 @@ class RootfsInstaller(
                             }
                             entry.isSymbolicLink -> {
                                 outFile.parentFile?.mkdirs()
-                                if (outFile.exists()) outFile.delete()
+                                runCatching { Os.unlink(outFile.absolutePath) }
                                 runCatching { Os.symlink(entry.linkName, outFile.absolutePath) }
                             }
                             entry.isLink -> {
                                 outFile.parentFile?.mkdirs()
                                 val target = File(destDir, entry.linkName.trimStart('/').removePrefix("./"))
-                                if (outFile.exists()) outFile.delete()
+                                runCatching { Os.unlink(outFile.absolutePath) }
                                 runCatching { Os.link(target.absolutePath, outFile.absolutePath) }
                             }
                             entry.isFile -> {
                                 outFile.parentFile?.mkdirs()
-                                if (outFile.exists()) outFile.delete()
+                                runCatching { Os.unlink(outFile.absolutePath) }
                                 FileOutputStream(outFile).use { fos ->
                                     var n: Int
                                     while (tarIn.read(buf).also { n = it } != -1) {
@@ -306,15 +306,24 @@ class RootfsInstaller(
 
     private fun applyCompatDirect(rootfsDir: File, suite: String, debianArch: String, defaultUser: String) {
         val etc = File(rootfsDir, "etc").apply { mkdirs() }
-        File(etc, "apt/apt.conf.d").mkdirs()
-        File(etc, "droiddeb").mkdirs()
-        File(etc, "sudoers.d").mkdirs()
+        val aptConfDir = File(etc, "apt/apt.conf.d").apply { mkdirs() }
+        val droiddebDir = File(etc, "droiddeb").apply { mkdirs() }
+        val sudoersDir = File(etc, "sudoers.d").apply { mkdirs() }
         File(rootfsDir, "run/sshd").mkdirs()
         File(rootfsDir, "dev/shm").mkdirs()
         File(rootfsDir, "tmp/.X11-unix").mkdirs()
 
+        // Helper: safely unlink dangling symlinks before writing regular files
+        fun writeRegularFile(file: File, content: String) {
+            file.parentFile?.mkdirs()
+            runCatching { Os.unlink(file.absolutePath) }
+            if (file.exists()) file.delete()
+            file.writeText(content)
+        }
+
         // 1. APT Sandbox fix
-        File(etc, "apt/apt.conf.d/99droiddeb-sandbox").writeText(
+        writeRegularFile(
+            File(aptConfDir, "99droiddeb-sandbox"),
             """
             // Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
             APT::Sandbox::User "root";
@@ -322,10 +331,9 @@ class RootfsInstaller(
             """.trimIndent() + "\n"
         )
 
-        // 2. Reliable DNS resolver
-        val resolv = File(etc, "resolv.conf")
-        if (resolv.exists()) resolv.delete()
-        resolv.writeText(
+        // 2. Reliable DNS resolver (Debian LXC ships a dangling symlink etc/resolv.conf -> ../run/systemd/resolve/stub-resolv.conf)
+        writeRegularFile(
+            File(etc, "resolv.conf"),
             """
             # Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
             nameserver 1.1.1.1
@@ -335,8 +343,9 @@ class RootfsInstaller(
         )
 
         // 3. Hostname & hosts
-        File(etc, "hostname").writeText("droiddeb\n")
-        File(etc, "hosts").writeText(
+        writeRegularFile(File(etc, "hostname"), "droiddeb\n")
+        writeRegularFile(
+            File(etc, "hosts"),
             """
             127.0.0.1   localhost droiddeb
             ::1         localhost ip6-localhost ip6-loopback
@@ -349,28 +358,29 @@ class RootfsInstaller(
         upsertGroupLine(existingGroups, "aid_inet", 3003, listOf("root", "_apt", defaultUser))
         upsertGroupLine(existingGroups, "aid_net_raw", 3004, listOf("root", defaultUser))
         upsertGroupLine(existingGroups, defaultUser, 1000, listOf(defaultUser))
-        groupFile.writeText(existingGroups.joinToString("\n") + "\n")
+        writeRegularFile(groupFile, existingGroups.joinToString("\n") + "\n")
 
         // 5. Default non-root user (UID 1000)
         val passwdFile = File(etc, "passwd")
         val existingPasswd = if (passwdFile.isFile) passwdFile.readLines().toMutableList() else mutableListOf()
         if (existingPasswd.none { it.startsWith("$defaultUser:") }) {
             existingPasswd.add("$defaultUser:x:1000:1000:DroidDeb User:/home/$defaultUser:/bin/bash")
-            passwdFile.writeText(existingPasswd.joinToString("\n") + "\n")
+            writeRegularFile(passwdFile, existingPasswd.joinToString("\n") + "\n")
         }
         val shadowFile = File(etc, "shadow")
         if (shadowFile.isFile) {
             val shadowLines = shadowFile.readLines().toMutableList()
             if (shadowLines.none { it.startsWith("$defaultUser:") }) {
                 shadowLines.add("$defaultUser:!:19700:0:99999:7:::")
-                shadowFile.writeText(shadowLines.joinToString("\n") + "\n")
+                writeRegularFile(shadowFile, shadowLines.joinToString("\n") + "\n")
             }
         }
         File(rootfsDir, "home/$defaultUser").mkdirs()
-        File(etc, "sudoers.d/90-droiddeb").writeText("$defaultUser ALL=(ALL:ALL) NOPASSWD:ALL\n")
+        writeRegularFile(File(sudoersDir, "90-droiddeb"), "$defaultUser ALL=(ALL:ALL) NOPASSWD:ALL\n")
 
         // 6. DroidDeb metadata marker
-        File(etc, "droiddeb/rootfs-release").writeText(
+        writeRegularFile(
+            File(droiddebDir, "rootfs-release"),
             """
             PRODUCT="DroidDeb App"
             COPYRIGHT="Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved."
@@ -391,23 +401,38 @@ class RootfsInstaller(
             if (exists()) deleteRecursively()
             mkdirs()
         }
-        // Pull existing group/passwd if rootfs already exists
+        val stagingEtc = File(staging, "etc").apply { mkdirs() }
         val escRootfs = CommandRunner.shellEscape(rootfsPath)
-        val escStage = CommandRunner.shellEscape(staging.absolutePath)
-        commandRunner.run(
+
+        // Read existing group/passwd/shadow via stdout in a SINGLE su call so staging stays owned by app UID (never root-owned!)
+        val readRes = commandRunner.run(
             command = listOf(
                 "sh", "-c",
-                "mkdir -p $escStage/etc && " +
-                    "[ -f $escRootfs/etc/group ] && cp $escRootfs/etc/group $escStage/etc/group || true; " +
-                    "[ -f $escRootfs/etc/passwd ] && cp $escRootfs/etc/passwd $escStage/etc/passwd || true; " +
-                    "[ -f $escRootfs/etc/shadow ] && cp $escRootfs/etc/shadow $escStage/etc/shadow || true"
+                "echo '===GROUP==='; [ -f $escRootfs/etc/group ] && cat $escRootfs/etc/group || true; " +
+                    "echo '===PASSWD==='; [ -f $escRootfs/etc/passwd ] && cat $escRootfs/etc/passwd || true; " +
+                    "echo '===SHADOW==='; [ -f $escRootfs/etc/shadow ] && cat $escRootfs/etc/shadow || true"
             ),
             asRoot = true,
             timeoutSeconds = 10L
         )
+        if (readRes.isSuccess && readRes.stdout.isNotBlank()) {
+            val groupPart = readRes.stdout.substringAfter("===GROUP===", "").substringBefore("===PASSWD===").trim()
+            val passwdPart = readRes.stdout.substringAfter("===PASSWD===", "").substringBefore("===SHADOW===").trim()
+            val shadowPart = readRes.stdout.substringAfter("===SHADOW===", "").trim()
+            if (groupPart.isNotBlank()) File(stagingEtc, "group").writeText(groupPart + "\n")
+            if (passwdPart.isNotBlank()) File(stagingEtc, "passwd").writeText(passwdPart + "\n")
+            if (shadowPart.isNotBlank()) File(stagingEtc, "shadow").writeText(shadowPart + "\n")
+        }
+
         applyCompatDirect(staging, suite, debianArch, defaultUser)
+
+        // Remove any dangling resolv.conf symlink in target rootfs before copying compat files
+        val escStage = CommandRunner.shellEscape(staging.absolutePath)
         val res = commandRunner.run(
-            command = listOf("sh", "-c", "mkdir -p $escRootfs && cp -a $escStage/. $escRootfs/ && rm -rf $escStage"),
+            command = listOf(
+                "sh", "-c",
+                "mkdir -p $escRootfs/etc && rm -f $escRootfs/etc/resolv.conf && cp -r $escStage/. $escRootfs/ && rm -rf $escStage"
+            ),
             asRoot = true,
             timeoutSeconds = 15L
         )
