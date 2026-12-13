@@ -137,4 +137,14 @@ class DroidDebCoreTest {
         assertTrue(lines.any { it == "aid_inet:x:3003:root,_apt,droiddeb" })
         assertTrue(lines.any { it == "aid_net_raw:x:3004:root,droiddeb" })
     }
+
+    @Test
+    fun defaultPasswordsAndAutoStartPolicyAreUserFriendly() {
+        val defaults = AppSettings()
+        assertEquals("droiddeb", defaults.sshPassword)
+        assertEquals("droiddeb", SettingsRepository.DEFAULT_SSH_PASSWORD)
+        assertEquals("droiddeb", SettingsRepository.DEFAULT_WEB_PASSWORD)
+        assertTrue(defaults.rootSshLogin)
+        assertTrue(defaults.autoStartOnBoot)
+    }
 }

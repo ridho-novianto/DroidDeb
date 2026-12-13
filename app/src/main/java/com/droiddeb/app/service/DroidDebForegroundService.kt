@@ -21,10 +21,12 @@ import androidx.core.app.ServiceCompat
 import com.droiddeb.app.DroidDebApp
 import com.droiddeb.app.MainActivity
 import com.droiddeb.app.R
+import com.droiddeb.app.core.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,18 +71,22 @@ class DroidDebForegroundService : Service() {
                     acquireWakeLock()
                 }
 
+                serviceScope.launch { applySshStart(settings) }
+            }
+
+            ACTION_RESTART_SERVER -> {
+                if (!_isRunning.value) {
+                    return START_STICKY
+                }
                 serviceScope.launch {
+                    val settings = container.settingsRepository.settings.value
                     val suOk = container.containerEngine.detectSuAvailable()
                     val backend = container.containerEngine.resolveBackend(settings.executionMode, suOk)
-                    val (result, pid) = container.containerEngine.startSshServer(backend, settings)
-                    val port = settings.effectiveSshPort(backend)
-                    _sshdPid.value = pid
-                    val statusText = if (result.isSuccess) {
-                        "SSH :$port (${backend.cliValue}) • PID ${pid ?: "active"}"
-                    } else {
-                        "Foreground active • SSH standby (${result.stderr.take(40)})"
-                    }
-                    refreshNotification(statusText)
+                    container.logStore.info("MobileServer", "Restarting sshd to apply new credentials/settings...")
+                    container.containerEngine.stopSshServer(backend, settings)
+                    _sshdPid.value = null
+                    delay(800L)
+                    applySshStart(settings)
                 }
             }
 
@@ -108,6 +114,25 @@ class DroidDebForegroundService : Service() {
         }
 
         return START_STICKY
+    }
+
+    /**
+     * Provisions SSH credentials inside the container and starts sshd, then updates
+     * the notification with the real result (listen port + PID or failure reason).
+     */
+    private suspend fun applySshStart(settings: AppSettings) {
+        val container = (application as DroidDebApp).container
+        val suOk = container.containerEngine.detectSuAvailable(forceRecheck = true)
+        val backend = container.containerEngine.resolveBackend(settings.executionMode, suOk)
+        val (result, pid) = container.containerEngine.startSshServer(backend, settings)
+        val port = settings.effectiveSshPort(backend)
+        _sshdPid.value = pid
+        val statusText = if (result.isSuccess) {
+            "SSH :$port (${backend.cliValue}) • PID ${pid ?: "active"}"
+        } else {
+            "Foreground active • SSH standby (${result.stderr.take(40)})"
+        }
+        refreshNotification(statusText)
     }
 
     override fun onDestroy() {
@@ -181,6 +206,7 @@ class DroidDebForegroundService : Service() {
         const val CHANNEL_ID = "droiddeb_mobile_server_channel"
         const val NOTIFICATION_ID = 2026
         const val ACTION_START_SERVER = "com.droiddeb.app.action.START_SERVER"
+        const val ACTION_RESTART_SERVER = "com.droiddeb.app.action.RESTART_SERVER"
         const val ACTION_STOP_SERVER = "com.droiddeb.app.action.STOP_SERVER"
         const val ACTION_TOGGLE_WAKELOCK = "com.droiddeb.app.action.TOGGLE_WAKELOCK"
         const val EXTRA_ENABLE_WAKELOCK = "enable_wakelock"
@@ -222,6 +248,15 @@ class DroidDebForegroundService : Service() {
         fun stopServer(context: Context) {
             val intent = Intent(context, DroidDebForegroundService::class.java).apply {
                 action = ACTION_STOP_SERVER
+            }
+            context.startService(intent)
+        }
+
+        /** Restarts sshd in place so new password / PermitRootLogin settings take effect. */
+        fun restartServer(context: Context) {
+            if (!_isRunning.value) return
+            val intent = Intent(context, DroidDebForegroundService::class.java).apply {
+                action = ACTION_RESTART_SERVER
             }
             context.startService(intent)
         }

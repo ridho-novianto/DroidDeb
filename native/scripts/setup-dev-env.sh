@@ -18,6 +18,7 @@ INSTALL_OPENCODE=1
 INSTALL_VSCODE=0
 DESKTOP_ENV="none"
 DEV_USER="droiddeb"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 log() {
     printf '[droiddeb-dev-env] %s\n' "$*"
@@ -106,6 +107,9 @@ if [[ "$INSTALL_CODING" -eq 1 ]]; then
         nodejs \
         npm \
         openssh-server \
+        iproute2 \
+        procps \
+        sudo \
         tmux \
         ripgrep \
         jq \
@@ -132,64 +136,50 @@ fi
 
 if [[ "$DESKTOP_ENV" != "none" ]]; then
     log "Installing lightweight desktop environment (${DESKTOP_ENV}) for local Android X11 display..."
-    apt-get install -y --no-install-recommends \
-        dbus-x11 \
-        x11-xserver-utils \
-        pulseaudio-utils \
-        fonts-dejavu-core \
-        adwaita-icon-theme
+    if [[ -f "${SCRIPT_DIR}/droiddeb-provision.sh" ]]; then
+        DROIDDEB_USER="$DEV_USER" DROIDDEB_DESKTOP="$DESKTOP_ENV" \
+            bash "${SCRIPT_DIR}/droiddeb-provision.sh" desktop --de "$DESKTOP_ENV" --user "$DEV_USER" \
+            || log "WARN: desktop provisioning reported an error (see messages above)."
+    else
+        apt-get install -y --no-install-recommends \
+            dbus \
+            dbus-x11 \
+            xauth \
+            x11-utils \
+            x11-xserver-utils \
+            pulseaudio-utils \
+            fonts-dejavu-core \
+            adwaita-icon-theme \
+            hicolor-icon-theme \
+            shared-mime-info \
+            desktop-file-utils \
+            libgl1 \
+            libegl1 \
+            libgles2 \
+            mesa-utils
 
-    if [[ "$DESKTOP_ENV" == "xfce4" ]]; then
-        apt-get install -y --no-install-recommends \
-            xfce4 \
-            xfce4-terminal \
-            mousepad \
-            thunar
-    elif [[ "$DESKTOP_ENV" == "lxqt" ]]; then
-        apt-get install -y --no-install-recommends \
-            lxqt-core \
-            openbox \
-            qterminal \
-            pcmanfm-qt
+        if [[ "$DESKTOP_ENV" == "xfce4" ]]; then
+            apt-get install -y --no-install-recommends \
+                xfce4 \
+                xfce4-terminal \
+                mousepad \
+                thunar
+        elif [[ "$DESKTOP_ENV" == "lxqt" ]]; then
+            apt-get install -y --no-install-recommends \
+                lxqt-core \
+                lxqt-session \
+                openbox \
+                qterminal \
+                pcmanfm-qt
+        fi
     fi
 
-    cat > /usr/local/bin/droiddeb-start-gui <<EOF
-#!/usr/bin/env bash
-# Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
-set -euo pipefail
-export DISPLAY="\${DISPLAY:-:0}"
-export PULSE_SERVER="\${PULSE_SERVER:-127.0.0.1:4713}"
-export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/tmp/runtime-\$(id -un)}"
-mkdir -p "\$XDG_RUNTIME_DIR"
-chmod 700 "\$XDG_RUNTIME_DIR"
-if [[ "${DESKTOP_ENV}" == "xfce4" ]]; then
-    exec dbus-launch --exit-with-session startxfce4
-else
-    exec dbus-launch --exit-with-session startlxqt
-fi
-EOF
-    chmod 0755 /usr/local/bin/droiddeb-start-gui
     log "Desktop environment (${DESKTOP_ENV}) ready. Helper: /usr/local/bin/droiddeb-start-gui"
 fi
 
 if [[ "$INSTALL_VSCODE" -eq 1 ]]; then
     log "Installing Visual Studio Code (ARM64) and container-safe wrapper..."
-    apt-get install -y --no-install-recommends \
-        libasound2 \
-        libatk-bridge2.0-0 \
-        libatk1.0-0 \
-        libcups2 \
-        libdrm2 \
-        libgbm1 \
-        libgtk-3-0 \
-        libnspr4 \
-        libnss3 \
-        libxcomposite1 \
-        libxdamage1 \
-        libxfixes3 \
-        libxkbfile1 \
-        libxrandr2 \
-        xdg-utils
+    apt-get install -y --no-install-recommends xdg-utils || true
 
     deb_arch="$(dpkg --print-architecture 2>/dev/null || echo arm64)"
     case "$deb_arch" in
@@ -201,7 +191,11 @@ if [[ "$INSTALL_VSCODE" -eq 1 ]]; then
 
     tmp_deb="/tmp/vscode-${deb_arch}.deb"
     curl -fL "https://code.visualstudio.com/sha/download?build=stable&os=${vs_os}" -o "$tmp_deb"
-    apt-get install -y "$tmp_deb"
+    # Let apt resolve the .deb dependencies itself (avoids bookworm/trixie t64 package renames)
+    if ! apt-get install -y "$tmp_deb"; then
+        apt-get -f install -y || true
+        apt-get install -y "$tmp_deb" || die "VS Code dependencies could not be resolved."
+    fi
     rm -f "$tmp_deb"
 
     cat > /usr/local/bin/code-droiddeb <<'EOF'

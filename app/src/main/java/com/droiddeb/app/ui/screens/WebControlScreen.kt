@@ -18,6 +18,10 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -32,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.droiddeb.app.core.DroidDebUiState
 import com.droiddeb.app.core.ServiceHealth
@@ -52,24 +58,25 @@ fun WebControlScreen(
     onStopWeb: () -> Unit,
     onUpdatePort: (String) -> Unit,
     onUpdateToken: (String) -> Unit,
-    onRegenerateToken: () -> Unit
+    onResetDefaultPassword: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     var portDraft by remember(state.settings.webControlPort) { mutableStateOf(state.settings.webControlPort.toString()) }
-    var tokenDraft by remember(state.settings.webControlToken) { mutableStateOf(state.settings.webControlToken) }
-    val laptopUrl = "http://${state.network.localIp}:${state.settings.webControlPort}"
+    var passwordDraft by remember(state.settings.webControlToken) { mutableStateOf(state.settings.webControlToken) }
+    var showPassword by remember { mutableStateOf(false) }
+    val hostIp = state.hardware.tailscaleIp ?: state.network.localIp
+    val laptopUrl = "http://$hostIp:${state.settings.webControlPort}"
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Security Warning Banner
         StatusBanner(
-            message = "LAN Security Notice: Embedded Web Control uses HTTP + Token/PIN authentication for local Wi-Fi or USB/hotspot tethering. Do NOT expose port ${state.settings.webControlPort} to untrusted public Wi-Fi without an SSH tunnel.",
-            health = ServiceHealth.WARNING
+            message = "Laptop Web Dashboard: Login with your normal password (default: droiddeb). Use on trusted Wi-Fi LAN, Tailscale mesh VPN, or USB tethering.",
+            health = ServiceHealth.RUNNING
         )
 
         // Embedded Server Lifecycle
         CrimsonCard(
-            title = "Laptop Web Control Server",
-            subtitle = "Open from a laptop browser to inspect telemetry, stream logs & trigger controlled actions",
+            title = "Laptop Web Dashboard Server",
+            subtitle = "Full browser console to monitor telemetry, manage services, install Debian & view logs",
             trailing = {
                 StatusBadge(
                     label = if (state.webControlRunning) "LISTENING :${state.settings.webControlPort}" else "STOPPED",
@@ -82,7 +89,7 @@ fun WebControlScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 CrimsonPrimaryButton(
-                    text = "Start Web Control",
+                    text = "Start Web Dashboard",
                     onClick = onStartWeb,
                     enabled = !state.webControlRunning,
                     icon = Icons.Outlined.PlayArrow,
@@ -102,23 +109,28 @@ fun WebControlScreen(
                 label = "Open in Laptop Browser",
                 command = laptopUrl
             )
-            Spacer(Modifier.height(8.dp))
-            CopyableCommandBox(
-                label = "Safer SSH Port-Forward Alternative (Laptop)",
-                command = "ssh -p ${state.settings.effectiveSshPort(state.resolvedBackend)} -L 8800:127.0.0.1:${state.settings.webControlPort} ${state.settings.containerUser}@${state.network.localIp}"
-            )
         }
 
-        // Token / PIN Authentication & Port Config
+        // Normal Password & Port Config
         CrimsonCard(
-            title = "Authentication Token / PIN & Port",
-            subtitle = "Constant-time token comparison with per-IP brute-force rate limiting (8 attempts/min)"
+            title = "Dashboard Login Password & Port",
+            subtitle = "Default password: droiddeb (minimum 4 characters, protected by brute-force rate limit)"
         ) {
             OutlinedTextField(
-                value = tokenDraft,
-                onValueChange = { tokenDraft = it },
-                label = { Text("Access Token / PIN (min 6 chars)") },
+                value = passwordDraft,
+                onValueChange = { passwordDraft = it.replace("\n", "") },
+                label = { Text("Dashboard Password (min 4 chars)") },
                 singleLine = true,
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = "Show/Hide password",
+                            tint = DroidDebColors.DebianCrimsonBright
+                        )
+                    }
+                },
                 shape = DroidDebShapes.Control,
                 colors = webFieldColors(),
                 modifier = Modifier.fillMaxWidth()
@@ -129,9 +141,9 @@ fun WebControlScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CrimsonPrimaryButton(
-                    text = "Save Token",
-                    onClick = { onUpdateToken(tokenDraft) },
-                    enabled = tokenDraft.trim().length >= 6,
+                    text = "Save Password",
+                    onClick = { onUpdateToken(passwordDraft) },
+                    enabled = passwordDraft.trim().length >= 4,
                     icon = Icons.Outlined.Key,
                     modifier = Modifier.weight(1f)
                 )
@@ -141,8 +153,8 @@ fun WebControlScreen(
                     icon = Icons.Outlined.ContentCopy
                 )
                 CrimsonSecondaryButton(
-                    text = "Rotate",
-                    onClick = onRegenerateToken,
+                    text = "Default",
+                    onClick = onResetDefaultPassword,
                     icon = Icons.Outlined.Refresh
                 )
             }
@@ -170,20 +182,14 @@ fun WebControlScreen(
             }
         }
 
-        // API Endpoints Reference
         CrimsonCard(
             title = "Authenticated Control Endpoints",
-            subtitle = "All /api/* routes require Authorization: Bearer <token> or X-DroidDeb-Token"
+            subtitle = "All /api/* routes require Authorization: Bearer <password>"
         ) {
-            KeyValueRow(key = "GET /api/status", value = "Telemetry, mode & services JSON")
-            KeyValueRow(key = "GET /api/logs", value = "Recent container & server log ring")
+            KeyValueRow(key = "GET /api/status", value = "Full telemetry, services & rootfs JSON")
+            KeyValueRow(key = "GET /api/logs", value = "Live container & server log stream")
             KeyValueRow(key = "GET /api/doctor", value = "Environment & integrity diagnostics")
-            KeyValueRow(key = "POST /api/action", value = "Allow-listed start/stop/doctor actions")
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Arbitrary shell execution is intentionally NOT exposed over HTTP to keep the attack surface minimal.",
-                style = MaterialTheme.typography.bodySmall
-            )
+            KeyValueRow(key = "POST /api/action", value = "Controlled server/desktop/install actions")
         }
     }
 }

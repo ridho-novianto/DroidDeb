@@ -42,6 +42,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.droiddeb.app.core.DroidDebUiState
 import com.droiddeb.app.core.ShellTarget
@@ -78,8 +80,9 @@ fun QuickShellScreen(
         else -> listOf(
             "OS Info" to "uname -a && cat /etc/os-release | head -n 4",
             "ID & Groups" to "id",
+            "IP Addr" to "ip a || hostname -I",
             "Disk/RAM" to "free -m && df -h /",
-            "OpenCode" to "command -v opencode && opencode --version || echo 'OpenCode not installed yet'",
+            "OpenCode" to "command -v opencode && opencode --version || echo 'OpenCode not installed yet (install in Desktop & Coding)'",
             "SSH Check" to "pgrep -a sshd || echo 'sshd stopped'"
         )
     }
@@ -201,7 +204,12 @@ fun QuickShellScreen(
                     placeholder = { Text("Enter shell command (e.g. ls -la, git status)") },
                     singleLine = true,
                     shape = DroidDebShapes.Control,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Send
+                    ),
                     keyboardActions = KeyboardActions(
                         onSend = {
                             if (commandInput.isNotBlank() && !state.shellRunning) {

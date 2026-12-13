@@ -320,12 +320,12 @@ class EmbeddedWebControlServer(
     <div class="logo">DD</div>
     <div>
       <div style="font-weight:700;font-size:17px;">DroidDeb Server Console</div>
-      <div class="page-sub" style="margin:0;">Enter your DroidDeb Web Control Token / PIN</div>
+      <div class="page-sub" style="margin:0;">Login with your Dashboard Password (default: <code>droiddeb</code>)</div>
     </div>
   </div>
   <div style="display:flex;flex-direction:column;gap:10px;">
-    <input id="tokenInput" type="password" placeholder="Token / PIN from DroidDeb Android app" onkeydown="if(event.key==='Enter')connectPanel()" />
-    <button class="btn" onclick="connectPanel()">Unlock Console</button>
+    <input id="tokenInput" type="password" placeholder="Enter Dashboard Password (default: droiddeb)" onkeydown="if(event.key==='Enter')connectPanel()" />
+    <button class="btn" onclick="connectPanel()">Login to Dashboard</button>
     <div id="authMsg" style="font-size:12px;color:var(--err);"></div>
   </div>
   <div style="margin-top:16px;font-size:11px;color:var(--muted);">
@@ -347,6 +347,7 @@ class EmbeddedWebControlServer(
     <button class="nav-btn" onclick="switchTab('rootfs', this)">Containers &amp; Rootfs</button>
     <button class="nav-btn" onclick="switchTab('network', this)">Network, Tailscale &amp; USB</button>
     <button class="nav-btn" onclick="switchTab('logs', this)">Doctor &amp; Logs</button>
+    <button class="nav-btn" onclick="logoutPanel()">Logout</button>
     <div class="footer">
       ${CopyrightInfo.NOTICE_LINE}<br/>
       ${CopyrightInfo.LICENSE_NAME}
@@ -442,12 +443,37 @@ class EmbeddedWebControlServer(
     <section id="tab-services" class="tab-view">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Services</h1>
-          <div class="page-sub">Start, stop, and monitor SSH, Android X11 Desktop, WakeLock &amp; Tailscale</div>
+          <h1 class="page-title">Services &amp; Passwords</h1>
+          <div class="page-sub">Start, stop, install Coding/Desktop stacks, and change SSH / Dashboard passwords</div>
         </div>
         <button class="btn sec" onclick="refreshAll()">Refresh</button>
       </div>
-      <div id="fullServicesList" class="svc-list"></div>
+      <div id="fullServicesList" class="svc-list" style="margin-bottom:16px;"></div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <div style="font-weight:600;margin-bottom:6px;">1-Click Coding &amp; Desktop Installers</div>
+        <div class="page-sub" style="margin:0 0 10px;">Installs packages directly inside Debian (watch live output in Doctor &amp; Logs)</div>
+        <div class="row-actions">
+          <button class="btn" onclick="sendAction('install_coding')">Install Coding Stack + OpenCode CLI</button>
+          <button class="btn sec" onclick="sendAction('install_xfce4')">Install XFCE4 + VNC</button>
+          <button class="btn sec" onclick="sendAction('install_lxqt')">Install LXQt + VNC</button>
+          <button class="btn sec" onclick="sendAction('install_vscode')">Install VS Code</button>
+          <button class="btn sec" onclick="sendAction('repair_ssh')">Repair SSH &amp; Permissions</button>
+          <button class="btn sec" onclick="window.open('http://'+location.hostname+':6080/vnc.html?autoconnect=1&resize=scale','_blank')">Open Web Desktop (:6080) ↗</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:8px;">Change SSH &amp; Web Dashboard Passwords</div>
+        <div class="row-actions" style="margin-bottom:10px;">
+          <input id="newSshPass" type="password" placeholder="New SSH Password (root &amp; droiddeb)" />
+          <button class="btn" onclick="changePass('ssh')">Save SSH Password</button>
+        </div>
+        <div class="row-actions">
+          <input id="newWebPass" type="password" placeholder="New Web Dashboard Password (min 4 chars)" />
+          <button class="btn sec" onclick="changePass('web')">Save Web Password</button>
+        </div>
+      </div>
     </section>
 
     <!-- CONTAINERS & ROOTFS TAB -->
@@ -524,7 +550,7 @@ class EmbeddedWebControlServer(
 <div id="toast" class="toast"></div>
 
 <script>
-let activeToken = sessionStorage.getItem('droiddeb_token') || '';
+let activeToken = localStorage.getItem('droiddeb_token') || sessionStorage.getItem('droiddeb_token') || '';
 const cpuHist = new Array(20).fill(0);
 const downHist = new Array(20).fill(0);
 const upHist = new Array(20).fill(0);
@@ -572,6 +598,7 @@ async function connectPanel() {
   msg.textContent = '';
   try {
     const st = await api('/api/status');
+    localStorage.setItem('droiddeb_token', activeToken);
     sessionStorage.setItem('droiddeb_token', activeToken);
     document.getElementById('authScreen').style.display = 'none';
     document.getElementById('appShell').style.display = 'flex';
@@ -633,6 +660,27 @@ function renderServicesInto(elId, st) {
       (st.wakeLockEnabled
         ? '<button class="btn sec" onclick="sendAction(\'wakelock_off\')">Disable</button>'
         : '<button class="btn sec" onclick="sendAction(\'wakelock_on\')">Enable</button>') +
+      '</div></div>'
+  );
+  // Superuser & Auto-Start rows
+  const suOn = st.backend === 'root';
+  rows.push(
+    '<div class="svc-row">' +
+      '<div class="svc-meta"><span class="dot ' + (suOn ? 'ok' : 'warn') + '"></span><div><div class="svc-name">Superuser (su Root Backend)</div><div class="svc-desc">Linux namespaces (unshare + chroot) vs Non-Root PRoot</div></div></div>' +
+      '<div class="row-actions"><span class="pill ' + (suOn ? 'ok' : 'warn') + '">' + (suOn ? 'ROOT ON' : 'NON-ROOT') + '</span>' +
+      (suOn
+        ? '<button class="btn sec" onclick="sendAction(\'mode_nonroot\')">Switch to Non-Root</button>'
+        : '<button class="btn" onclick="sendAction(\'mode_root\')">Turn ON Root</button>') +
+      '</div></div>'
+  );
+  const asOn = !!st.autoStartOnBoot;
+  rows.push(
+    '<div class="svc-row">' +
+      '<div class="svc-meta"><span class="dot ' + (asOn ? 'ok' : 'warn') + '"></span><div><div class="svc-name">Auto-Start on Launch &amp; Boot</div><div class="svc-desc">Automatically starts SSH Server &amp; Web Dashboard when app opens or phone boots</div></div></div>' +
+      '<div class="row-actions"><span class="pill ' + (asOn ? 'ok' : 'warn') + '">' + (asOn ? 'ENABLED' : 'DISABLED') + '</span>' +
+      (asOn
+        ? '<button class="btn sec" onclick="sendAction(\'autostart_off\')">Disable</button>'
+        : '<button class="btn" onclick="sendAction(\'autostart_on\')">Enable</button>') +
       '</div></div>'
   );
   host.innerHTML = rows.join('');
@@ -782,6 +830,29 @@ async function sendAction(action) {
   } catch (e) {
     showToast('Failed: ' + e.message);
   }
+}
+
+async function changePass(kind) {
+  if (kind === 'ssh') {
+    const pw = document.getElementById('newSshPass').value.trim();
+    if (!pw) return showToast('Enter a new SSH password');
+    await sendAction('set_ssh_pass:' + pw);
+    document.getElementById('newSshPass').value = '';
+  } else {
+    const pw = document.getElementById('newWebPass').value.trim();
+    if (pw.length < 4) return showToast('Web password must be at least 4 characters');
+    await sendAction('set_web_pass:' + pw);
+    activeToken = pw;
+    localStorage.setItem('droiddeb_token', pw);
+    sessionStorage.setItem('droiddeb_token', pw);
+    document.getElementById('newWebPass').value = '';
+  }
+}
+
+function logoutPanel() {
+  localStorage.removeItem('droiddeb_token');
+  sessionStorage.removeItem('droiddeb_token');
+  location.reload();
 }
 </script>
 </body>

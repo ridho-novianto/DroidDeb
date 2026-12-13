@@ -370,19 +370,27 @@ static void setup_environment(const launcher_config_t *cfg) {
     }
 }
 
-static int apply_privilege_drop(const launcher_config_t *cfg) {
-    gid_t supp_groups[] = { cfg->target_gid, AID_INET_GID, AID_NET_RAW_GID };
-    if (setgroups(sizeof(supp_groups) / sizeof(supp_groups[0]), supp_groups) != 0) {
-        perror("droiddeb-launcher: setgroups failed");
-        return -1;
-    }
-    if (setgid(cfg->target_gid) != 0) {
-        perror("droiddeb-launcher: setgid failed");
-        return -1;
-    }
-    if (setuid(cfg->target_uid) != 0) {
-        perror("droiddeb-launcher: setuid failed");
-        return -1;
+static int apply_android_groups_and_privs(const launcher_config_t *cfg) {
+    if (cfg->drop_privs) {
+        gid_t supp_groups[] = { cfg->target_gid, AID_INET_GID, AID_NET_RAW_GID };
+        if (setgroups(sizeof(supp_groups) / sizeof(supp_groups[0]), supp_groups) != 0) {
+            perror("droiddeb-launcher: setgroups (user) failed");
+            return -1;
+        }
+        if (setgid(cfg->target_gid) != 0) {
+            perror("droiddeb-launcher: setgid failed");
+            return -1;
+        }
+        if (setuid(cfg->target_uid) != 0) {
+            perror("droiddeb-launcher: setuid failed");
+            return -1;
+        }
+    } else {
+        /* Even UID 0 (root) on Android kernels requires AID_INET (3003) & AID_NET_RAW (3004) for sockets */
+        gid_t root_groups[] = { 0, AID_INET_GID, AID_NET_RAW_GID };
+        if (setgroups(sizeof(root_groups) / sizeof(root_groups[0]), root_groups) != 0) {
+            perror("droiddeb-launcher: setgroups (root) warning");
+        }
     }
     return 0;
 }
@@ -405,6 +413,23 @@ static int run_container_pid1(const launcher_config_t *cfg) {
     if (chdir("/") != 0) {
         perror("droiddeb-launcher: chdir(/) failed");
         return 125;
+    }
+
+    /* APK-extracted rootfs trees can be 0700 owned by the Android app UID.
+       Without a traversable chroot root every non-root exec fails with EACCES. */
+    if (chmod("/", 0755) != 0) {
+        perror("droiddeb-launcher: chmod(/) warning");
+    }
+    chmod("/home", 0755);
+    chmod("/tmp", 01777);
+
+    /* Make sure the non-root home is reachable/owned even on older installs. */
+    if (cfg->drop_privs && cfg->workdir != NULL && strncmp(cfg->workdir, "/home/", 6) == 0) {
+        chmod(cfg->workdir, 0755);
+        if (chown(cfg->workdir, cfg->target_uid, cfg->target_gid) != 0) {
+            fprintf(stderr, "droiddeb-launcher: warning: chown(%s) failed (%s)\n",
+                    cfg->workdir, strerror(errno));
+        }
     }
 
     /* Ensure /run/sshd exists for OpenSSH privilege separation */
@@ -437,7 +462,7 @@ static int run_container_pid1(const launcher_config_t *cfg) {
     }
 
     if (cfg->no_init) {
-        if (cfg->drop_privs && apply_privilege_drop(cfg) != 0) {
+        if (apply_android_groups_and_privs(cfg) != 0) {
             return 126;
         }
         execvp(cfg->cmd_argv[0], cfg->cmd_argv);
@@ -466,7 +491,7 @@ static int run_container_pid1(const launcher_config_t *cfg) {
         signal(SIGHUP, SIG_DFL);
         setpgid(0, 0);
 
-        if (cfg->drop_privs && apply_privilege_drop(cfg) != 0) {
+        if (apply_android_groups_and_privs(cfg) != 0) {
             _exit(126);
         }
 

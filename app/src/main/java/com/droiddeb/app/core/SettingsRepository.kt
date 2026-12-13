@@ -21,9 +21,16 @@ class SettingsRepository(context: Context) {
 
     private fun load(): AppSettings {
         var token = prefs.getString(KEY_WEB_TOKEN, null)
-        if (token.isNullOrBlank()) {
-            token = generateSecureToken()
-            prefs.edit().putString(KEY_WEB_TOKEN, token).apply()
+        val migratedSimplePass = prefs.getBoolean(KEY_SIMPLE_WEB_PASS_V13, false)
+        val autoTokenPattern = Regex("^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$")
+        if (token.isNullOrBlank() || (!migratedSimplePass && autoTokenPattern.matches(token))) {
+            token = DEFAULT_WEB_PASSWORD
+            prefs.edit()
+                .putString(KEY_WEB_TOKEN, token)
+                .putBoolean(KEY_SIMPLE_WEB_PASS_V13, true)
+                .apply()
+        } else if (!migratedSimplePass) {
+            prefs.edit().putBoolean(KEY_SIMPLE_WEB_PASS_V13, true).apply()
         }
         return AppSettings(
             executionMode = ExecutionMode.fromCli(prefs.getString(KEY_EXECUTION_MODE, ExecutionMode.AUTO.cliValue)),
@@ -40,7 +47,10 @@ class SettingsRepository(context: Context) {
             ),
             x11Display = prefs.getString(KEY_X11_DISPLAY, ":0") ?: ":0",
             pulseServer = prefs.getString(KEY_PULSE_SERVER, "127.0.0.1:4713") ?: "127.0.0.1:4713",
-            containerUser = prefs.getString(KEY_CONTAINER_USER, "droiddeb") ?: "droiddeb"
+            containerUser = prefs.getString(KEY_CONTAINER_USER, "droiddeb") ?: "droiddeb",
+            sshPassword = prefs.getString(KEY_SSH_PASSWORD, "droiddeb") ?: "droiddeb",
+            rootSshLogin = prefs.getBoolean(KEY_ROOT_LOGIN, true),
+            autoStartOnBoot = prefs.getBoolean(KEY_AUTO_START_BOOT, true)
         )
     }
 
@@ -60,6 +70,9 @@ class SettingsRepository(context: Context) {
             .putString(KEY_X11_DISPLAY, next.x11Display)
             .putString(KEY_PULSE_SERVER, next.pulseServer)
             .putString(KEY_CONTAINER_USER, next.containerUser)
+            .putString(KEY_SSH_PASSWORD, next.sshPassword)
+            .putBoolean(KEY_ROOT_LOGIN, next.rootSshLogin)
+            .putBoolean(KEY_AUTO_START_BOOT, next.autoStartOnBoot)
             .apply()
         _settings.value = next
         return next
@@ -86,7 +99,13 @@ class SettingsRepository(context: Context) {
         private const val KEY_X11_DISPLAY = "x11_display"
         private const val KEY_PULSE_SERVER = "pulse_server"
         private const val KEY_CONTAINER_USER = "container_user"
+        private const val KEY_SSH_PASSWORD = "ssh_password"
+        private const val KEY_ROOT_LOGIN = "root_ssh_login"
+        private const val KEY_AUTO_START_BOOT = "auto_start_on_boot"
+        private const val KEY_SIMPLE_WEB_PASS_V13 = "simple_web_pass_v13"
         const val DEFAULT_ROOT_ROOTFS = "/data/local/droiddeb/rootfs"
+        const val DEFAULT_SSH_PASSWORD = "droiddeb"
+        const val DEFAULT_WEB_PASSWORD = "droiddeb"
 
         private val TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray()
 
@@ -99,5 +118,10 @@ class SettingsRepository(context: Context) {
                 }
             }
         }
+
+        /** Read boot settings without constructing the full repository (used by BootReceiver). */
+        fun isAutoStartOnBootEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_START_BOOT, true)
     }
 }

@@ -178,7 +178,10 @@ data class AppSettings(
     val desktopEnvironment: DesktopEnvironment = DesktopEnvironment.XFCE4,
     val x11Display: String = ":0",
     val pulseServer: String = "127.0.0.1:4713",
-    val containerUser: String = "droiddeb"
+    val containerUser: String = "droiddeb",
+    val sshPassword: String = "droiddeb",
+    val rootSshLogin: Boolean = true,
+    val autoStartOnBoot: Boolean = true
 ) {
     fun effectiveSshPort(backend: ResolvedBackend): Int =
         if (backend == ResolvedBackend.ROOT) rootSshPort else nonRootSshPort

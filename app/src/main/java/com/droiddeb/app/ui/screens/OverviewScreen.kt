@@ -30,6 +30,8 @@ import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -60,6 +62,8 @@ fun OverviewScreen(
     state: DroidDebUiState,
     onRefresh: () -> Unit,
     onNavigate: (NavSection) -> Unit,
+    onToggleSuperuser: (Boolean) -> Unit,
+    onToggleAutoStart: (Boolean) -> Unit,
     onStartServer: () -> Unit,
     onStopServer: () -> Unit,
     onToggleWebControl: () -> Unit,
@@ -123,6 +127,68 @@ fun OverviewScreen(
                 StatusBadge(
                     label = "Debian ${if (state.settings.debianSuite == "trixie") "13" else "12"}: ${if (state.rootfsStatus.rootfsExists) "READY" else "INSTALL"}",
                     color = if (state.rootfsStatus.rootfsExists) DroidDebColors.StatusHealthy else DroidDebColors.StatusWarning
+                )
+            }
+        }
+
+        // 1b. Superuser (Root) & Auto-Start Quick Toggles
+        CrimsonCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Superuser (su Root Mode)",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = if (state.resolvedBackend.cliValue == "root") {
+                            "ON — Native Linux namespaces (unshare + chroot)"
+                        } else {
+                            "OFF — User-space PRoot mode"
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = state.resolvedBackend.cliValue == "root",
+                    onCheckedChange = onToggleSuperuser,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = DroidDebColors.TextPrimary,
+                        checkedTrackColor = DroidDebColors.DebianCrimson,
+                        uncheckedThumbColor = DroidDebColors.TextMuted,
+                        uncheckedTrackColor = DroidDebColors.SurfaceElevated
+                    )
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-Start on App Launch & Boot",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = "Automatically turns ON SSH Server & Web Dashboard (:8800)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = state.settings.autoStartOnBoot,
+                    onCheckedChange = onToggleAutoStart,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = DroidDebColors.TextPrimary,
+                        checkedTrackColor = DroidDebColors.DebianCrimson,
+                        uncheckedThumbColor = DroidDebColors.TextMuted,
+                        uncheckedTrackColor = DroidDebColors.SurfaceElevated
+                    )
                 )
             }
         }

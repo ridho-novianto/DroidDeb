@@ -203,6 +203,8 @@ class RootfsInstaller(
             if (!moveRes.isSuccess) {
                 return Result.failure(IllegalStateException("Root deploy failed: ${moveRes.stderr}"))
             }
+            onProgress(RootfsInstallProgress(true, "Normalizing ownership & permissions...", 0.94f))
+            normalizeRootfsAsRoot(targetRootfsPath, defaultUser)
         } else {
             val targetDir = File(targetRootfsPath)
             targetDir.mkdirs()
@@ -220,6 +222,7 @@ class RootfsInstaller(
             }
             onProgress(RootfsInstallProgress(true, "Applying Android compatibility layer...", 0.92f))
             applyCompatDirect(targetDir, suite, debianArch, defaultUser)
+            normalizeNonRootPermissions(targetDir, defaultUser)
         }
 
         onProgress(RootfsInstallProgress(true, "Debian $suite ready!", 1.0f))
@@ -269,20 +272,30 @@ class RootfsInstaller(
                         when {
                             entry.isDirectory -> {
                                 outFile.mkdirs()
+                                runCatching { Os.chmod(outFile.absolutePath, 493) } // 0755
                             }
                             entry.isSymbolicLink -> {
-                                outFile.parentFile?.mkdirs()
+                                outFile.parentFile?.let { p ->
+                                    p.mkdirs()
+                                    runCatching { Os.chmod(p.absolutePath, 493) }
+                                }
                                 runCatching { Os.remove(outFile.absolutePath) }
                                 runCatching { Os.symlink(entry.linkName, outFile.absolutePath) }
                             }
                             entry.isLink -> {
-                                outFile.parentFile?.mkdirs()
+                                outFile.parentFile?.let { p ->
+                                    p.mkdirs()
+                                    runCatching { Os.chmod(p.absolutePath, 493) }
+                                }
                                 val target = File(destDir, entry.linkName.trimStart('/').removePrefix("./"))
                                 runCatching { Os.remove(outFile.absolutePath) }
                                 runCatching { Os.link(target.absolutePath, outFile.absolutePath) }
                             }
                             entry.isFile -> {
-                                outFile.parentFile?.mkdirs()
+                                outFile.parentFile?.let { p ->
+                                    p.mkdirs()
+                                    runCatching { Os.chmod(p.absolutePath, 493) }
+                                }
                                 runCatching { Os.remove(outFile.absolutePath) }
                                 FileOutputStream(outFile).use { fos ->
                                     var n: Int
@@ -291,9 +304,10 @@ class RootfsInstaller(
                                     }
                                 }
                                 if ((entry.mode and 0b001001001) != 0) {
-                                    outFile.setExecutable(true, false)
+                                    runCatching { Os.chmod(outFile.absolutePath, 493) } // 0755
+                                } else {
+                                    runCatching { Os.chmod(outFile.absolutePath, 420) } // 0644
                                 }
-                                outFile.setReadable(true, false)
                             }
                         }
                         count++
@@ -312,6 +326,17 @@ class RootfsInstaller(
         File(rootfsDir, "run/sshd").mkdirs()
         File(rootfsDir, "dev/shm").mkdirs()
         File(rootfsDir, "tmp/.X11-unix").mkdirs()
+        File(rootfsDir, "home/$defaultUser").mkdirs()
+
+        // Android's app umask creates 0700 dirs; the container user must be able to
+        // traverse the chroot root (otherwise every non-root exec fails with EACCES).
+        runCatching { Os.chmod(rootfsDir.absolutePath, 493) }            // 0755
+        runCatching { Os.chmod(File(rootfsDir, "tmp").absolutePath, 1023) }        // 01777
+        runCatching { Os.chmod(File(rootfsDir, "var/tmp").absolutePath, 1023) }    // 01777
+        runCatching { Os.chmod(File(rootfsDir, "dev/shm").absolutePath, 1023) }    // 01777
+        runCatching { Os.chmod(File(rootfsDir, "run").absolutePath, 493) }         // 0755
+        runCatching { Os.chmod(File(rootfsDir, "home").absolutePath, 493) }        // 0755
+        runCatching { Os.chmod(File(rootfsDir, "home/$defaultUser").absolutePath, 493) } // 0755
 
         // Helper: safely unlink dangling symlinks before writing regular files
         fun writeRegularFile(file: File, content: String) {
@@ -377,6 +402,7 @@ class RootfsInstaller(
         }
         File(rootfsDir, "home/$defaultUser").mkdirs()
         writeRegularFile(File(sudoersDir, "90-droiddeb"), "$defaultUser ALL=(ALL:ALL) NOPASSWD:ALL\n")
+        runCatching { Os.chmod(File(sudoersDir, "90-droiddeb").absolutePath, 288) } // 0440
 
         // 6. DroidDeb metadata marker
         writeRegularFile(
@@ -439,6 +465,76 @@ class RootfsInstaller(
         if (!res.isSuccess) {
             throw IllegalStateException("Root compat apply failed: ${res.stderr}")
         }
+        normalizeRootfsAsRoot(rootfsPath, defaultUser)
+    }
+
+    /**
+     * Root mode: files extracted by the APK are owned by the Android app UID and
+     * directories follow the app umask (0700). Without this pass, the chroot root
+     * is not traversable by UID 1000 and `su`/XFCE/LXQt die with EACCES.
+     */
+    private suspend fun normalizeRootfsAsRoot(rootfsPath: String, defaultUser: String) {
+        val escT = CommandRunner.shellEscape(rootfsPath)
+        val escUser = CommandRunner.shellEscape(defaultUser)
+        val script = """
+            set -e
+            T=$escT
+            [ -d "${'$'}T" ] || exit 0
+            chown -R 0:0 "${'$'}T"
+            chmod 0755 "${'$'}T"
+            find "${'$'}T" -type d -exec chmod 0755 {} +
+            find "${'$'}T" -type f -exec chmod a+r {} +
+            for d in bin sbin usr/bin usr/sbin usr/local/bin usr/local/sbin usr/libexec usr/lib/openssh usr/lib/dbus-1.0 usr/lib/xfce4; do
+                [ -d "${'$'}T/${'$'}d" ] || continue
+                find "${'$'}T/${'$'}d" -type f -exec chmod a+rx {} + 2>/dev/null || true
+            done
+            for d in lib lib64 usr/lib; do
+                [ -d "${'$'}T/${'$'}d" ] || continue
+                find "${'$'}T/${'$'}d" -type f \( -name 'ld-*.so*' -o -name '*.so*' -o -perm /111 \) -exec chmod a+rx {} + 2>/dev/null || true
+            done
+            chmod 1777 "${'$'}T/tmp" "${'$'}T/var/tmp" "${'$'}T/dev/shm" 2>/dev/null || true
+            chmod 0700 "${'$'}T/root" 2>/dev/null || true
+            chmod 0755 "${'$'}T/home" 2>/dev/null || true
+            mkdir -p "${'$'}T/home/$escUser"
+            chmod 0755 "${'$'}T/home/$escUser"
+            chown -R 1000:1000 "${'$'}T/home/$escUser"
+            for f in usr/bin/sudo usr/bin/passwd usr/bin/chsh usr/bin/chfn usr/bin/newgrp \
+                     usr/bin/gpasswd usr/bin/chage usr/bin/mount usr/bin/umount usr/bin/pkexec \
+                     bin/su usr/bin/su; do
+                [ -e "${'$'}T/${'$'}f" ] && chmod 4755 "${'$'}T/${'$'}f" || true
+            done
+            if [ -e "${'$'}T/usr/lib/dbus-1.0/dbus-daemon-launch-helper" ]; then
+                chown root:messagebus "${'$'}T/usr/lib/dbus-1.0/dbus-daemon-launch-helper" 2>/dev/null || true
+                chmod 4754 "${'$'}T/usr/lib/dbus-1.0/dbus-daemon-launch-helper" 2>/dev/null || true
+            fi
+            chmod 0644 "${'$'}T/etc/passwd" "${'$'}T/etc/group" 2>/dev/null || true
+            chmod 0640 "${'$'}T/etc/shadow" "${'$'}T/etc/gshadow" 2>/dev/null || true
+            chmod 0440 "${'$'}T/etc/sudoers" 2>/dev/null || true
+            for f in "${'$'}T"/etc/sudoers.d/*; do [ -e "${'$'}f" ] && chmod 0440 "${'$'}f" || true; done
+            rm -f "${'$'}T/etc/nologin" 2>/dev/null || true
+            chmod 0755 /data/local/droiddeb 2>/dev/null || true
+        """.trimIndent()
+
+        val res = commandRunner.run(
+            command = listOf("sh", "-c", script),
+            asRoot = true,
+            timeoutSeconds = 600L
+        )
+        if (!res.isSuccess) {
+            throw IllegalStateException("Rootfs permission normalization failed: ${res.stderr}")
+        }
+        logStore.info("RootfsInstaller", "Rootfs ownership/permissions normalized (root:root, /home/$defaultUser 1000:1000)")
+    }
+
+    /** Non-root PRoot mode: current app UID is faked as root, so keep key dirs world-traversable. */
+    private fun normalizeNonRootPermissions(rootfsDir: File, defaultUser: String) {
+        runCatching { Os.chmod(rootfsDir.absolutePath, 493) } // 0755
+        for (rel in listOf("tmp", "var/tmp", "dev/shm")) {
+            runCatching { Os.chmod(File(rootfsDir, rel).absolutePath, 1023) } // 01777
+        }
+        runCatching { Os.chmod(File(rootfsDir, "home").absolutePath, 493) } // 0755
+        // PRoot cannot chown, so give the container user a writable home.
+        runCatching { Os.chmod(File(rootfsDir, "home/$defaultUser").absolutePath, 511) } // 0777
     }
 
     private fun downloadText(urlStr: String): String {

@@ -299,6 +299,8 @@ private fun MainContentPane(
                     state = state,
                     onRefresh = { viewModel.refreshAll(runDoctor = true) },
                     onNavigate = { viewModel.selectSection(it) },
+                    onToggleSuperuser = { viewModel.toggleSuperuserMode(it) },
+                    onToggleAutoStart = { viewModel.toggleAutoStartOnBoot(it) },
                     onStartServer = { viewModel.startMobileServer() },
                     onStopServer = { viewModel.stopMobileServer() },
                     onToggleWebControl = {
@@ -323,7 +325,11 @@ private fun MainContentPane(
                     onStartServer = { viewModel.startMobileServer() },
                     onStopServer = { viewModel.stopMobileServer() },
                     onUpdateSshPort = { viewModel.updateSshPort(it) },
-                    onToggleWakeLock = { viewModel.toggleWakeLock(it) }
+                    onToggleWakeLock = { viewModel.toggleWakeLock(it) },
+                    onUpdateSshPassword = { viewModel.updateSshPassword(it) },
+                    onToggleRootLogin = { viewModel.toggleRootSshLogin(it) },
+                    onToggleAutoStart = { viewModel.toggleAutoStartOnBoot(it) },
+                    onRepairSsh = { viewModel.repairSshServer() }
                 )
                 NavSection.NETWORK_HARDWARE -> NetworkHardwareScreen(
                     state = state,
@@ -341,7 +347,12 @@ private fun MainContentPane(
                     onUpdateX11 = { d, p -> viewModel.updateX11Config(d, p) },
                     onStartDesktop = { viewModel.startDesktopGui() },
                     onStopDesktop = { viewModel.stopDesktopGui() },
-                    onLaunchVsCode = { viewModel.launchVsCodeLocalAndroid() }
+                    onInstallDesktop = { viewModel.installDesktopEnvironment() },
+                    onInstallCodingStack = { viewModel.installCodingStack() },
+                    onInstallVsCode = { viewModel.installVsCode() },
+                    onLaunchVsCode = { viewModel.launchVsCodeLocalAndroid() },
+                    onOpenTermuxX11 = { viewModel.openTermuxX11App() },
+                    onOpenBuiltInWebDesktop = { viewModel.openBuiltInWebDesktop() }
                 )
                 NavSection.QUICK_SHELL -> QuickShellScreen(
                     state = state,
@@ -355,7 +366,7 @@ private fun MainContentPane(
                     onStopWeb = { viewModel.stopWebControl() },
                     onUpdatePort = { viewModel.updateWebControlPort(it) },
                     onUpdateToken = { viewModel.updateWebControlToken(it) },
-                    onRegenerateToken = { viewModel.regenerateWebToken() }
+                    onResetDefaultPassword = { viewModel.resetWebPasswordToDefault() }
                 )
                 NavSection.DOCTOR_COPYRIGHT -> DoctorCopyrightScreen(
                     state = state,

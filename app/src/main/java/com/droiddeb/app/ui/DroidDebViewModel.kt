@@ -20,6 +20,7 @@ import com.droiddeb.app.core.NavSection
 import com.droiddeb.app.core.ResolvedBackend
 import com.droiddeb.app.core.ServiceHealth
 import com.droiddeb.app.core.ServiceItem
+import com.droiddeb.app.core.SettingsRepository
 import com.droiddeb.app.core.ShellLine
 import com.droiddeb.app.core.ShellTarget
 import com.droiddeb.app.service.DroidDebForegroundService
@@ -55,8 +56,14 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(DroidDebUiState(settings = settingsRepo.settings.value))
     val uiState: StateFlow<DroidDebUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var launchAutoStartHandled = false
+
     init {
         observeStreams()
+        if (settingsRepo.settings.value.autoStartOnBoot) {
+            webServer.start(settingsRepo.settings.value.webControlPort)
+        }
         refreshAll(runDoctor = true)
         startTelemetryTicker()
     }
@@ -196,6 +203,14 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             rebuildDerivedLists()
+
+            if (!launchAutoStartHandled) {
+                launchAutoStartHandled = true
+                if (currentSettings.autoStartOnBoot && snapshot.rootfsStatus.rootfsExists && !DroidDebForegroundService.isRunning.value) {
+                    logStore.info("AutoStart", "Auto-starting Mobile SSH Server on launch...")
+                    DroidDebForegroundService.startServer(appContext)
+                }
+            }
         }
     }
 
@@ -203,6 +218,11 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         settingsRepo.update { it.copy(executionMode = mode) }
         logStore.info("Mode", "Execution mode changed to ${mode.label}")
         refreshAll(runDoctor = true)
+    }
+
+    fun toggleSuperuserMode(enableRoot: Boolean) {
+        val target = if (enableRoot) ExecutionMode.ROOT else ExecutionMode.NON_ROOT
+        setExecutionMode(target)
     }
 
     fun setDebianSuite(suite: String) {
@@ -279,17 +299,24 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
     fun updateSshPort(portText: String) {
         val parsed = portText.trim().toIntOrNull() ?: return
         val backend = _uiState.value.resolvedBackend
-        if (backend == ResolvedBackend.ROOT) {
+        val applied = if (backend == ResolvedBackend.ROOT) {
             if (parsed in 1..65535) {
                 settingsRepo.update { it.copy(rootSshPort = parsed) }
                 logStore.info("MobileServer", "Root SSH port updated to $parsed")
+                true
+            } else {
+                false
             }
         } else {
             if (parsed in 1024..65535) {
                 settingsRepo.update { it.copy(nonRootSshPort = parsed) }
                 logStore.info("MobileServer", "Non-Root SSH port updated to $parsed")
+                true
+            } else {
+                false
             }
         }
+        if (applied) restartMobileServerIfRunning("SSH port changed")
     }
 
     fun startMobileServer() {
@@ -300,6 +327,66 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
     fun stopMobileServer() {
         DroidDebForegroundService.stopServer(appContext)
         logStore.info("MobileServer", "Requested ForegroundService & sshd stop")
+    }
+
+    fun updateSshPassword(password: String) {
+        val clean = password.trim()
+        if (clean.isEmpty() || clean.contains(':') || clean.contains('\n')) {
+            logStore.warn("MobileServer", "SSH password rejected (must be non-empty, without ':' or newline)")
+            return
+        }
+        settingsRepo.update { it.copy(sshPassword = clean) }
+        logStore.info(
+            "MobileServer",
+            "SSH password updated for ${_uiState.value.settings.containerUser} & root"
+        )
+        restartMobileServerIfRunning("SSH password changed")
+    }
+
+    fun toggleRootSshLogin(enabled: Boolean) {
+        settingsRepo.update { it.copy(rootSshLogin = enabled) }
+        logStore.info(
+            "MobileServer",
+            "PermitRootLogin ${if (enabled) "ENABLED" else "DISABLED"}"
+        )
+        restartMobileServerIfRunning("PermitRootLogin changed")
+    }
+
+    /** Stops and re-starts sshd so credential/config changes take effect immediately. */
+    private fun restartMobileServerIfRunning(reason: String) {
+        if (!DroidDebForegroundService.isRunning.value) return
+        logStore.info("MobileServer", "$reason — restarting sshd to apply")
+        DroidDebForegroundService.restartServer(appContext)
+    }
+
+    fun toggleAutoStartOnBoot(enabled: Boolean) {
+        settingsRepo.update { it.copy(autoStartOnBoot = enabled) }
+        logStore.info(
+            "MobileServer",
+            "Auto-start Mobile Server on boot ${if (enabled) "ENABLED" else "DISABLED"}"
+        )
+    }
+
+    /** Repairs rootfs permissions + OpenSSH config/password without starting sshd. */
+    fun repairSshServer() {
+        if (_uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            logStore.info("MobileServer", "Repairing SSH (ownership, host keys, password, config)...")
+            val res = engine.provisionSshServer(state.resolvedBackend, state.settings)
+            if (res.isSuccess) {
+                logStore.info("MobileServer", "SSH repaired successfully. Start the Mobile Server to listen.")
+            } else {
+                val tail = res.stderr.ifBlank { res.stdout }.lines()
+                    .filter { it.isNotBlank() }
+                    .takeLast(6)
+                    .joinToString(" | ")
+                logStore.error("MobileServer", "SSH repair failed: $tail")
+            }
+            _uiState.update { it.copy(isBusy = false) }
+            refreshAll(runDoctor = true)
+        }
     }
 
     fun toggleWakeLock(enabled: Boolean) {
@@ -327,16 +414,76 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             val (res, pid) = engine.startDesktopGui(state.resolvedBackend, state.settings, de)
             if (!res.isSuccess) {
                 logStore.error("DesktopGUI", "Failed to start ${de.label}: ${res.stderr}")
+            } else if (pid == null) {
+                logStore.warn("DesktopGUI", "${de.label} exited immediately; open Termux:X11 and/or install the desktop")
             }
             _uiState.update {
                 it.copy(
-                    desktopGuiRunning = pid != null || res.isSuccess,
+                    desktopGuiRunning = pid != null,
                     desktopGuiPid = pid,
                     isBusy = false
                 )
             }
             rebuildDerivedLists()
         }
+    }
+
+    fun installDesktopEnvironment(de: DesktopEnvironment = _uiState.value.settings.desktopEnvironment) {
+        if (_uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            logStore.info("DesktopGUI", "Installing/repairing ${de.label} + X11/TigerVNC/noVNC...")
+            val res = engine.provisionDesktopEnvironment(state.resolvedBackend, state.settings.copy(desktopEnvironment = de))
+            if (res.isSuccess) {
+                logStore.info("DesktopGUI", "${de.label} installed/repaired. Tap Launch to start!")
+            } else {
+                val tail = res.stderr.ifBlank { res.stdout }.lines().filter { it.isNotBlank() }.takeLast(6).joinToString(" | ")
+                logStore.error("DesktopGUI", "Desktop provisioning failed: $tail")
+            }
+            _uiState.update { it.copy(isBusy = false) }
+            refreshAll(runDoctor = true)
+        }
+    }
+
+    fun installCodingStack() {
+        if (_uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            logStore.info("CodingStack", "Installing Git, GCC/Make, Python3, Node.js/npm & OpenCode CLI...")
+            val res = engine.provisionCodingStack(state.resolvedBackend, state.settings)
+            if (res.isSuccess) {
+                logStore.info("CodingStack", "Coding stack & OpenCode CLI installed successfully!")
+            } else {
+                val tail = res.stderr.ifBlank { res.stdout }.lines().filter { it.isNotBlank() }.takeLast(6).joinToString(" | ")
+                logStore.error("CodingStack", "Coding stack install failed: $tail")
+            }
+            _uiState.update { it.copy(isBusy = false) }
+            refreshAll(runDoctor = true)
+        }
+    }
+
+    fun installVsCode() {
+        if (_uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            logStore.info("VSCode", "Installing Visual Studio Code + container wrapper...")
+            val res = engine.provisionVsCode(state.resolvedBackend, state.settings)
+            if (res.isSuccess) {
+                logStore.info("VSCode", "VS Code installed! Launch with code-droiddeb or tap Launch VS Code.")
+            } else {
+                val tail = res.stderr.ifBlank { res.stdout }.lines().filter { it.isNotBlank() }.takeLast(6).joinToString(" | ")
+                logStore.error("VSCode", "VS Code install failed: $tail")
+            }
+            _uiState.update { it.copy(isBusy = false) }
+            refreshAll(runDoctor = true)
+        }
+    }
+
+    fun openBuiltInWebDesktop() {
+        openExternalUrl("http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale")
     }
 
     fun stopDesktopGui() {
@@ -421,10 +568,17 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
 
     fun updateWebControlToken(newToken: String) {
         val trimmed = newToken.trim()
-        if (trimmed.length >= 6) {
+        if (trimmed.length >= 4) {
             settingsRepo.update { it.copy(webControlToken = trimmed) }
-            logStore.info("WebControl", "Web Control authentication token/PIN updated")
+            logStore.info("WebControl", "Web Dashboard password updated")
+        } else {
+            logStore.warn("WebControl", "Web Dashboard password must be at least 4 characters")
         }
+    }
+
+    fun resetWebPasswordToDefault() {
+        settingsRepo.update { it.copy(webControlToken = SettingsRepository.DEFAULT_WEB_PASSWORD) }
+        logStore.info("WebControl", "Web Dashboard password reset to default '${SettingsRepository.DEFAULT_WEB_PASSWORD}'")
     }
 
     fun regenerateWebToken() {
@@ -614,6 +768,9 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
               "webControlPort": ${s.settings.webControlPort},
               "sshdRunning": ${s.sshdRunning},
               "sshdPid": ${s.sshdPid ?: "null"},
+              "suAvailable": ${s.suAvailable},
+              "autoStartOnBoot": ${s.settings.autoStartOnBoot},
+              "rootSshLogin": ${s.settings.rootSshLogin},
               "foregroundServiceRunning": ${s.foregroundServiceRunning},
               "wakeLockEnabled": ${s.settings.wakeLockEnabled},
               "wakeLockHeld": ${s.wakeLockHeld},
@@ -728,11 +885,59 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             toggleWakeLock(false)
             true to "WakeLock disabled."
         }
+        "autostart_on" -> {
+            toggleAutoStartOnBoot(true)
+            true to "Auto-start on launch & boot enabled."
+        }
+        "autostart_off" -> {
+            toggleAutoStartOnBoot(false)
+            true to "Auto-start on launch & boot disabled."
+        }
+        "install_coding" -> {
+            installCodingStack()
+            true to "Started 1-Click Coding Stack + OpenCode CLI installation."
+        }
+        "install_vscode" -> {
+            installVsCode()
+            true to "Started 1-Click VS Code installation."
+        }
+        "install_xfce4" -> {
+            installDesktopEnvironment(DesktopEnvironment.XFCE4)
+            true to "Started 1-Click XFCE4 + X11/VNC installation."
+        }
+        "install_lxqt" -> {
+            installDesktopEnvironment(DesktopEnvironment.LXQT)
+            true to "Started 1-Click LXQt + X11/VNC installation."
+        }
+        "repair_ssh" -> {
+            repairSshServer()
+            true to "Started SSH & rootfs permission repair."
+        }
         "doctor_run" -> {
             refreshAll(runDoctor = true)
             true to "Doctor diagnostics refreshed."
         }
-        else -> false to "Unknown or disallowed action: $action"
+        else -> when {
+            action.startsWith("set_ssh_pass:") -> {
+                val pw = action.removePrefix("set_ssh_pass:").trim()
+                if (pw.isEmpty() || pw.contains(':')) {
+                    false to "Invalid SSH password."
+                } else {
+                    updateSshPassword(pw)
+                    true to "SSH password updated for root & ${_uiState.value.settings.containerUser}."
+                }
+            }
+            action.startsWith("set_web_pass:") -> {
+                val pw = action.removePrefix("set_web_pass:").trim()
+                if (pw.length < 4) {
+                    false to "Web password must be at least 4 characters."
+                } else {
+                    updateWebControlToken(pw)
+                    true to "Web Dashboard password updated."
+                }
+            }
+            else -> false to "Unknown or disallowed action: $action"
+        }
     }
 
     override fun onCleared() {

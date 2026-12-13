@@ -7,13 +7,15 @@
 # Subcommands:
 #   install [--tarball <path>] [--suite bookworm|trixie]
 #   shell   [--user root|droiddeb] [-c <command>]
-#   server  <start|stop|status|restart> [--port <port>]
+#   server  <start|stop|status|restart> [--port <port>] [--password <pw>]
 #   gui     <start|stop|status> [--de xfce4|lxqt] [--display :0] [--user droiddeb]
+#   provision <base|ssh|desktop|all|status> [--de xfce4|lxqt]
 #   doctor
 
 set -euo pipefail
 
 MODE="${DROIDDEB_MODE:-auto}"
+DROIDDEB_SUITE="${DROIDDEB_SUITE:-bookworm}"
 ROOT_ROOTFS="${DROIDDEB_ROOT_ROOTFS:-/data/local/droiddeb/rootfs}"
 NONROOT_BASE="${DROIDDEB_NONROOT_DIR:-${HOME:-/data/local/tmp}/.droiddeb}"
 NONROOT_ROOTFS="${NONROOT_BASE}/rootfs"
@@ -21,6 +23,9 @@ LAUNCHER_BIN="${DROIDDEB_LAUNCHER_BIN:-/data/local/droiddeb/bin/droiddeb-launche
 PROOT_BIN="${DROIDDEB_PROOT_BIN:-$(command -v proot 2>/dev/null || true)}"
 X11_HOST_SOCKET_DIR="${DROIDDEB_X11_DIR:-/data/data/com.termux/files/usr/tmp/.X11-unix}"
 PULSE_SERVER_ADDR="${DROIDDEB_PULSE_SERVER:-127.0.0.1:4713}"
+SSH_PASSWORD="${DROIDDEB_SSH_PASSWORD:-droiddeb}"
+ROOT_LOGIN="${DROIDDEB_ROOT_LOGIN:-yes}"
+CONTAINER_USER="${DROIDDEB_USER:-droiddeb}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 log() {
@@ -47,13 +52,17 @@ Commands:
   shell [--user root|droiddeb] [-c <cmd>]
       Enter interactive shell or execute a command inside the Debian container.
 
-  server <start|stop|status|restart> [--port <port>]
+  server <start|stop|status|restart> [--port <port>] [--password <pw>] [--root-login yes|no]
       Manage containerized sshd daemon with PID tracking & double-start prevention.
-      Defaults: port 2222 (nonroot), port 22 (root).
+      Defaults: port 2222 (nonroot), port 22 (root), password 'droiddeb'.
+      The password is applied to both root and the droiddeb user before sshd starts.
 
   gui <start|stop|status> [--de xfce4|lxqt] [--display :0] [--user droiddeb]
       Start/stop lightweight desktop directly on the Android screen via local
       X11 Unix Domain Socket (/tmp/.X11-unix, e.g., Termux:X11) + PulseAudio.
+
+  provision <base|ssh|desktop|all|status> [--de xfce4|lxqt] [--user droiddeb]
+      Repair rootfs permissions, install/repair SSH and the desktop environment.
 
   doctor
       Run full environment diagnostics (ABI, su/root, proot, rootfs, X11, ports).
@@ -93,11 +102,18 @@ resolve_backend() {
 }
 
 rootfs_for_backend() {
-    local backend="$1"
+    local backend="$1" base
     if [[ "$backend" == "root" ]]; then
-        printf '%s' "$ROOT_ROOTFS"
+        base="$ROOT_ROOTFS"
     else
-        printf '%s' "$NONROOT_ROOTFS"
+        base="$NONROOT_ROOTFS"
+    fi
+    # The Android app installs to <base>-<suite>; the CLI historically used <base>.
+    # Prefer whichever actually contains a Debian rootfs.
+    if [[ ! -d "${base}/etc" && -d "${base}-${DROIDDEB_SUITE}/etc" ]]; then
+        printf '%s' "${base}-${DROIDDEB_SUITE}"
+    else
+        printf '%s' "$base"
     fi
 }
 
@@ -144,6 +160,9 @@ exec_in_container() {
         if [[ -n "$x11_dir" ]]; then
             cmd+=("-b" "${x11_dir}:/tmp/.X11-unix")
         fi
+        if [[ -d "$SCRIPT_DIR" ]]; then
+            cmd+=("-b" "${SCRIPT_DIR}:/opt/droiddeb:ro")
+        fi
         if [[ -d "/sdcard" ]]; then
             cmd+=("-b" "/sdcard:/mnt/sdcard")
         fi
@@ -181,6 +200,9 @@ exec_in_container() {
         )
         if [[ -n "$x11_dir" ]]; then
             proot_args+=("-b" "${x11_dir}:/tmp/.X11-unix")
+        fi
+        if [[ -d "$SCRIPT_DIR" ]]; then
+            proot_args+=("-b" "${SCRIPT_DIR}:/opt/droiddeb")
         fi
         if [[ -d "/sdcard" ]]; then
             proot_args+=("-b" "/sdcard:/mnt/sdcard")
@@ -231,6 +253,10 @@ cmd_install() {
     backend="$(resolve_backend)"
     local rootfs
     rootfs="$(rootfs_for_backend "$backend")"
+    # Keep the CLI layout aligned with the Android app (<base>-<suite>) on fresh installs.
+    if [[ "$rootfs" != *-"$suite" && ! -d "${rootfs}/etc" ]]; then
+        rootfs="${rootfs}-${suite}"
+    fi
     mkdir -p "$rootfs"
 
     if [[ -n "$tarball" ]]; then
@@ -310,11 +336,24 @@ cmd_server() {
                 port="$2"
                 shift 2
                 ;;
+            --password)
+                [[ $# -ge 2 ]] || die "--password requires a value"
+                SSH_PASSWORD="$2"
+                shift 2
+                ;;
+            --root-login)
+                [[ $# -ge 2 ]] || die "--root-login requires yes or no"
+                ROOT_LOGIN="$2"
+                shift 2
+                ;;
             *)
                 die "Unknown server option: $1"
                 ;;
         esac
     done
+
+    [[ "$SSH_PASSWORD" != *:* ]] || die "SSH password must not contain ':'"
+    case "$ROOT_LOGIN" in yes|no) ;; *) die "--root-login expects yes or no" ;; esac
 
     [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || die "Invalid port: $port"
 
@@ -334,14 +373,19 @@ cmd_server() {
             fi
 
             log "Starting containerized sshd on port ${port} (${backend} mode)..."
+            local qpw qroot quser
+            printf -v qpw '%q' "$SSH_PASSWORD"
+            printf -v qroot '%q' "$ROOT_LOGIN"
+            printf -v quser '%q' "$CONTAINER_USER"
             exec_in_container "$backend" "$rootfs" "root" "" /bin/bash -lc \
-                "mkdir -p /run/sshd && test -f /etc/ssh/ssh_host_ed25519_key || ssh-keygen -A"
+                "DROIDDEB_SSH_PASSWORD=${qpw} DROIDDEB_ROOT_LOGIN=${qroot} DROIDDEB_USER=${quser} bash /opt/droiddeb/droiddeb-provision.sh ssh" \
+                || die "SSH provisioning failed. Run 'provision all' for details."
 
             nohup bash -c '
                 set -euo pipefail
                 "$@"
             ' _ "$0" --mode "$backend" shell --user root -c \
-                "exec /usr/sbin/sshd -D -e -p ${port} -o ListenAddress=0.0.0.0 -o UsePrivilegeSeparation=no" \
+                "exec /usr/sbin/sshd -D -e -p ${port} -f /etc/ssh/droiddeb_sshd_config" \
                 >>"$log_file" 2>&1 &
             local new_pid=$!
             printf '%s\n' "$new_pid" > "$pid_file"
@@ -385,7 +429,7 @@ cmd_server() {
             ;;
         restart)
             cmd_server stop --port "$port"
-            cmd_server start --port "$port"
+            cmd_server start --port "$port" --password "$SSH_PASSWORD" --root-login "$ROOT_LOGIN"
             ;;
         *)
             die "Unknown server action: $action"
@@ -454,11 +498,19 @@ cmd_gui() {
             x11_dir="$(find_x11_socket_dir)"
             [[ -n "$x11_dir" ]] || die "Local Android X11 Unix socket directory (/tmp/.X11-unix) not found. Launch Termux:X11 on Android first."
 
+            if has_root_access; then
+                chmod 0777 "$x11_dir" 2>/dev/null || true
+                chmod 0777 "$x11_dir"/X* 2>/dev/null || true
+            fi
+
+            ( exec_in_container "$backend" "$rootfs" "root" "" /bin/bash -lc \
+                "bash /opt/droiddeb/droiddeb-provision.sh base --no-install >/dev/null 2>&1 || true" ) || true
+
             local start_cmd
             if [[ "$de" == "xfce4" ]]; then
-                start_cmd="mkdir -p /tmp/runtime-${user} && chmod 700 /tmp/runtime-${user} && exec dbus-launch --exit-with-session startxfce4"
+                start_cmd="if [ -x /usr/local/bin/droiddeb-start-gui ]; then exec /usr/local/bin/droiddeb-start-gui xfce4; fi; exec dbus-run-session -- startxfce4"
             else
-                start_cmd="mkdir -p /tmp/runtime-${user} && chmod 700 /tmp/runtime-${user} && exec dbus-launch --exit-with-session startlxqt"
+                start_cmd="if [ -x /usr/local/bin/droiddeb-start-gui ]; then exec /usr/local/bin/droiddeb-start-gui lxqt; fi; exec dbus-run-session -- startlxqt"
             fi
 
             log "Starting ${de} directly on Android screen (DISPLAY=${display_val}, X11=${x11_dir}, PULSE_SERVER=${PULSE_SERVER_ADDR}, user=${user})..."
@@ -505,6 +557,60 @@ cmd_gui() {
     esac
 }
 
+cmd_provision() {
+    local action="${1:-all}"
+    if [[ $# -gt 0 ]]; then
+        shift
+    fi
+
+    local de="xfce4"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --de)
+                [[ $# -ge 2 ]] || die "--de requires xfce4 or lxqt"
+                de="$2"
+                shift 2
+                ;;
+            --user)
+                [[ $# -ge 2 ]] || die "--user requires a username"
+                CONTAINER_USER="$2"
+                shift 2
+                ;;
+            --password)
+                [[ $# -ge 2 ]] || die "--password requires a value"
+                SSH_PASSWORD="$2"
+                shift 2
+                ;;
+            *)
+                die "Unknown provision option: $1"
+                ;;
+        esac
+    done
+
+    case "$action" in
+        base|ssh|desktop|all|status) ;;
+        *) die "Unknown provision action '$action' (base|ssh|desktop|all|status)" ;;
+    esac
+    case "$de" in
+        xfce4|lxqt) ;;
+        *) die "Unsupported desktop '$de'" ;;
+    esac
+
+    local backend rootfs qpw qroot quser qde
+    backend="$(resolve_backend)"
+    rootfs="$(rootfs_for_backend "$backend")"
+    [[ -d "${rootfs}/etc" ]] || die "Rootfs not initialized at ${rootfs}. Run 'install' first."
+
+    printf -v qpw '%q' "$SSH_PASSWORD"
+    printf -v qroot '%q' "$ROOT_LOGIN"
+    printf -v quser '%q' "$CONTAINER_USER"
+    printf -v qde '%q' "$de"
+
+    log "Running provision '$action' (${backend} mode, desktop=${de})..."
+    exec_in_container "$backend" "$rootfs" "root" "" /bin/bash -lc \
+        "DROIDDEB_SSH_PASSWORD=${qpw} DROIDDEB_ROOT_LOGIN=${qroot} DROIDDEB_USER=${quser} DROIDDEB_DESKTOP=${qde} bash /opt/droiddeb/droiddeb-provision.sh '${action}' --de '${de}' --user ${quser}"
+}
+
 cmd_doctor() {
     local arch backend rootfs x11_dir
     arch="$(uname -m)"
@@ -523,6 +629,15 @@ cmd_doctor() {
     printf 'Rootfs    : %s (%s)\n' "$rootfs" "$([[ -d "${rootfs}/etc" ]] && printf 'PRESENT' || printf 'NOT_INSTALLED')"
     printf 'X11 Sock  : %s\n' "${x11_dir:-NOT_FOUND (launch Termux:X11 for local Android GUI)}"
 
+    # Rootfs runtime tools
+    if [[ -d "$rootfs" ]]; then
+        printf 'iproute2  : %s\n' "$([[ -e "${rootfs}/usr/bin/ip" || -e "${rootfs}/bin/ip" ]] && printf 'OK' || printf 'MISSING (run provision base)')"
+        printf 'sshd      : %s\n' "$([[ -e "${rootfs}/usr/sbin/sshd" ]] && printf 'OK' || printf 'MISSING (run provision ssh)')"
+        printf 'SSH config: %s\n' "$([[ -e "${rootfs}/etc/ssh/droiddeb_sshd_config" ]] && printf 'OK' || printf 'MISSING (run provision ssh)')"
+        printf 'XFCE4     : %s\n' "$([[ -e "${rootfs}/usr/bin/startxfce4" ]] && printf 'OK' || printf 'MISSING (run provision desktop)')"
+        printf 'LXQt      : %s\n' "$([[ -e "${rootfs}/usr/bin/startlxqt" ]] && printf 'OK' || printf 'MISSING (run provision desktop --de lxqt)')"
+        printf 'GUI helper: %s\n' "$([[ -e "${rootfs}/usr/local/bin/droiddeb-start-gui" ]] && printf 'OK' || printf 'MISSING (run provision desktop)')"
+    fi
     if [[ -f "${rootfs}/etc/group" ]]; then
         printf 'aid_inet  : %s\n' "$(grep -q '^aid_inet:x:3003:' "${rootfs}/etc/group" && printf 'OK (3003)' || printf 'MISSING')"
         printf 'aid_netraw: %s\n' "$(grep -q '^aid_net_raw:x:3004:' "${rootfs}/etc/group" && printf 'OK (3004)' || printf 'MISSING')"
@@ -566,6 +681,7 @@ case "$SUBCMD" in
     shell)   cmd_shell "$@" ;;
     server)  cmd_server "$@" ;;
     gui)     cmd_gui "$@" ;;
+    provision) cmd_provision "$@" ;;
     doctor)  cmd_doctor "$@" ;;
     *)       die "Unknown command: $SUBCMD" ;;
 esac

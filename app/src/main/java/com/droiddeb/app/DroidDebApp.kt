@@ -37,7 +37,7 @@ class AppContainer(app: Application) {
     init {
         DroidDebForegroundService.ensureNotificationChannel(app)
         containerEngine.ensureScriptsDeployed()
-        logStore.info("DroidDeb", "${CopyrightInfo.PRODUCT_NAME} v1.2.0 initialized — ${CopyrightInfo.NOTICE_LINE}")
+        logStore.info("DroidDeb", "${CopyrightInfo.PRODUCT_NAME} v1.3.0 initialized — ${CopyrightInfo.NOTICE_LINE}")
     }
 }
 

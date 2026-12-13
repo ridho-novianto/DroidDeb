@@ -131,7 +131,7 @@ run_debootstrap() {
     command -v debootstrap >/dev/null 2>&1 || die "debootstrap not found in PATH"
     [[ "$(id -u)" -eq 0 ]] || die "debootstrap requires root privileges on the build host/device"
 
-    local include_pkgs="ca-certificates,apt-transport-https,gnupg,iproute2,netbase,procps,sudo,locales,nano,curl"
+    local include_pkgs="ca-certificates,apt-transport-https,gnupg,iproute2,netbase,procps,sudo,locales,nano,curl,openssh-server,dbus,dbus-x11,xauth,x11-utils"
     local args=(
         "--arch=${ARCH}"
         "--variant=minbase"
@@ -199,11 +199,14 @@ apply_android_compat_layer() {
     mkdir -p \
         "${ROOTFS_DIR}/etc/apt/apt.conf.d" \
         "${ROOTFS_DIR}/etc/droiddeb" \
+        "${ROOTFS_DIR}/etc/ssh/sshd_config.d" \
         "${ROOTFS_DIR}/run/sshd" \
         "${ROOTFS_DIR}/dev/shm" \
         "${ROOTFS_DIR}/tmp/.X11-unix"
 
     chmod 1777 "${ROOTFS_DIR}/tmp" "${ROOTFS_DIR}/dev/shm" "${ROOTFS_DIR}/tmp/.X11-unix"
+    chmod 0755 "${ROOTFS_DIR}" "${ROOTFS_DIR}/run" "${ROOTFS_DIR}/run/sshd" \
+        "${ROOTFS_DIR}/etc" "${ROOTFS_DIR}/etc/ssh" "${ROOTFS_DIR}/etc/ssh/sshd_config.d" 2>/dev/null || true
 
     # 1. APT Sandbox fix for Android kernels & PRoot (prevents _apt user setgroups/seccomp errors)
     cat > "${ROOTFS_DIR}/etc/apt/apt.conf.d/99droiddeb-sandbox" <<'EOF'
@@ -242,6 +245,7 @@ EOF
             printf '%s:!:19700:0:99999:7:::\n' "$DEFAULT_USER" >> "${ROOTFS_DIR}/etc/shadow"
         fi
         mkdir -p "${ROOTFS_DIR}/home/${DEFAULT_USER}"
+        chmod 0755 "${ROOTFS_DIR}/home" "${ROOTFS_DIR}/home/${DEFAULT_USER}" 2>/dev/null || true
         chown 1000:1000 "${ROOTFS_DIR}/home/${DEFAULT_USER}" 2>/dev/null || true
         if [[ -d "${ROOTFS_DIR}/etc/sudoers.d" ]]; then
             printf '%s ALL=(ALL:ALL) NOPASSWD:ALL\n' "$DEFAULT_USER" > "${ROOTFS_DIR}/etc/sudoers.d/90-droiddeb"
@@ -258,7 +262,32 @@ deb ${MIRROR} ${SUITE}-updates main contrib non-free-firmware
 deb http://security.debian.org/debian-security ${SUITE}-security main contrib non-free-firmware
 EOF
 
-    # 7. Marker metadata for DroidDeb Doctor
+    # 7. SSH ready-to-use defaults (password is applied by droiddeb-provision.sh)
+    cat > "${ROOTFS_DIR}/etc/ssh/sshd_config.d/00-droiddeb.conf" <<'EOF'
+# Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
+# DroidDeb: allow password + root login inside the local container.
+PermitRootLogin yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+UseDNS no
+X11Forwarding no
+Subsystem sftp internal-sftp
+EOF
+    chmod 0644 "${ROOTFS_DIR}/etc/ssh/sshd_config.d/00-droiddeb.conf"
+
+    # 8. Restore setuid bits (important when a tarball is repacked/unpacked by Android)
+    local suid_file
+    for suid_file in usr/bin/sudo usr/bin/passwd usr/bin/chsh usr/bin/chfn \
+                     usr/bin/newgrp usr/bin/gpasswd usr/bin/chage usr/bin/mount \
+                     usr/bin/umount usr/bin/pkexec bin/su usr/bin/su; do
+        if [[ -e "${ROOTFS_DIR}/${suid_file}" ]]; then
+            chmod 4755 "${ROOTFS_DIR}/${suid_file}" 2>/dev/null || true
+        fi
+    done
+
+    # 9. Marker metadata for DroidDeb Doctor
     cat > "${ROOTFS_DIR}/etc/droiddeb/rootfs-release" <<EOF
 PRODUCT="DroidDeb App"
 COPYRIGHT="Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved."
