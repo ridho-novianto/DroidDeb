@@ -40,10 +40,10 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
-            gcc-i686-linux-gnu binutils-i686-linux-gnu \
+            gcc libc6-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross \
+            gcc-i686-linux-gnu binutils-i686-linux-gnu libc6-dev-i386-cross \
             file
           make -C native all-abis
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
