@@ -60,11 +60,17 @@ class SystemMetricsCollector(private val context: Context) {
         )
     }
 
-    fun collectNetworkInfo(sshPort: Int, webPort: Int): NetworkReachInfo {
-        val lanIp = findLocalIpv4Address()
-        val reachable = lanIp != null && !lanIp.startsWith("127.")
+    fun collectNetworkInfo(
+        sshPort: Int,
+        webPort: Int,
+        hw: HardwareConnectivityState = HardwareConnectivityState()
+    ): NetworkReachInfo {
+        val lanIp = hw.wifiIp ?: hw.usbTetheringIp ?: hw.bluetoothPanIp ?: findLocalIpv4Address()
+        val reachable = (lanIp != null && !lanIp.startsWith("127.")) || hw.tailscaleConnected
         return NetworkReachInfo(
             localIp = lanIp ?: "127.0.0.1",
+            tailscaleIp = hw.tailscaleIp,
+            usbTetheringIp = hw.usbTetheringIp,
             hostname = "droiddeb",
             sshPort = sshPort,
             webControlPort = webPort,

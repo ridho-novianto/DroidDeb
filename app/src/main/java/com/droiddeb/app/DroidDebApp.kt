@@ -9,8 +9,10 @@ import android.app.Application
 import com.droiddeb.app.core.CommandRunner
 import com.droiddeb.app.core.ContainerEngine
 import com.droiddeb.app.core.CopyrightInfo
+import com.droiddeb.app.core.HardwareConnectivityMonitor
 import com.droiddeb.app.core.IntegrityChecker
 import com.droiddeb.app.core.LogStore
+import com.droiddeb.app.core.RootfsInstaller
 import com.droiddeb.app.core.SettingsRepository
 import com.droiddeb.app.core.SystemMetricsCollector
 import com.droiddeb.app.service.DroidDebForegroundService
@@ -20,19 +22,22 @@ class AppContainer(app: Application) {
     val settingsRepository = SettingsRepository(app)
     val commandRunner = CommandRunner(logStore)
     val integrityChecker = IntegrityChecker(app)
+    val hardwareMonitor = HardwareConnectivityMonitor(app)
     val metricsCollector = SystemMetricsCollector(app)
+    val rootfsInstaller = RootfsInstaller(app, commandRunner, logStore)
     val containerEngine = ContainerEngine(
         context = app,
         settingsRepository = settingsRepository,
         commandRunner = commandRunner,
         logStore = logStore,
-        integrityChecker = integrityChecker
+        integrityChecker = integrityChecker,
+        rootfsInstaller = rootfsInstaller
     )
 
     init {
         DroidDebForegroundService.ensureNotificationChannel(app)
         containerEngine.ensureScriptsDeployed()
-        logStore.info("DroidDeb", "${CopyrightInfo.PRODUCT_NAME} initialized — ${CopyrightInfo.NOTICE_LINE}")
+        logStore.info("DroidDeb", "${CopyrightInfo.PRODUCT_NAME} v1.1.0 initialized — ${CopyrightInfo.NOTICE_LINE}")
     }
 }
 

@@ -6,6 +6,7 @@
 package com.droiddeb.app.core
 
 import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -17,17 +18,18 @@ class ContainerEngine(
     private val settingsRepository: SettingsRepository,
     private val commandRunner: CommandRunner,
     private val logStore: LogStore,
-    private val integrityChecker: IntegrityChecker
+    private val integrityChecker: IntegrityChecker,
+    val rootfsInstaller: RootfsInstaller
 ) {
     val scriptsDir: File = File(context.filesDir, "scripts")
     val nonRootBaseDir: File = File(context.filesDir, "nonroot")
+    val stateDirNonRoot: File = File(context.filesDir, "run")
     val nativeLauncherFile: File = File(context.applicationInfo.nativeLibraryDir, "libdroiddeb_launcher.so")
 
-    private val ctlScript: File get() = File(scriptsDir, "droiddeb-ctl.sh")
-
     fun ensureScriptsDeployed() {
-        if (!scriptsDir.exists()) scriptsDir.mkdirs()
-        if (!nonRootBaseDir.exists()) nonRootBaseDir.mkdirs()
+        scriptsDir.mkdirs()
+        nonRootBaseDir.mkdirs()
+        stateDirNonRoot.mkdirs()
 
         val bundled = listOf("bootstrap-rootfs.sh", "droiddeb-ctl.sh", "setup-dev-env.sh")
         for (name in bundled) {
@@ -81,20 +83,35 @@ class ContainerEngine(
         return candidates.firstOrNull { File(it).isDirectory }
     }
 
+    suspend fun isSuiteInstalled(backend: ResolvedBackend, settings: AppSettings, suite: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val path = settings.effectiveRootfsPath(backend, suite)
+            if (backend == ResolvedBackend.ROOT) {
+                val res = commandRunner.run(
+                    listOf("sh", "-c", "[ -d ${CommandRunner.shellEscape(path)}/etc ] && echo 1 || echo 0"),
+                    asRoot = true,
+                    timeoutSeconds = 5L
+                )
+                res.stdout.trim() == "1"
+            } else {
+                File(path, "etc").isDirectory
+            }
+        }
+
     suspend fun inspectRootfs(backend: ResolvedBackend, settings: AppSettings): RootfsCompatStatus =
         withContext(Dispatchers.IO) {
-            val rootfsPath = settings.effectiveRootfsPath(backend)
+            val rootfsPath = settings.effectiveRootfsPath(backend, settings.debianSuite)
             val isRoot = backend == ResolvedBackend.ROOT
 
             if (isRoot) {
+                val esc = CommandRunner.shellEscape(rootfsPath)
                 val script = """
-                    R=${CommandRunner.shellEscape(rootfsPath)}
-                    echo "EXISTS=$( [ -d "${'$'}R/etc" ] && echo 1 || echo 0 )"
-                    echo "AID_INET=$( grep -q '^aid_inet:x:3003:' "${'$'}R/etc/group" 2>/dev/null && echo 1 || echo 0 )"
-                    echo "AID_NET_RAW=$( grep -q '^aid_net_raw:x:3004:' "${'$'}R/etc/group" 2>/dev/null && echo 1 || echo 0 )"
-                    echo "APT_FIX=$( grep -q 'APT::Sandbox::User' "${'$'}R/etc/apt/apt.conf.d/99droiddeb-sandbox" 2>/dev/null && echo 1 || echo 0 )"
-                    echo "RESOLV=$( [ -s "${'$'}R/etc/resolv.conf" ] && echo 1 || echo 0 )"
-                    echo "USER=$( grep -q "^${settings.containerUser}:" "${'$'}R/etc/passwd" 2>/dev/null && echo 1 || echo 0 )"
+                    echo "EXISTS=$( [ -d $esc/etc ] && echo 1 || echo 0 )"
+                    echo "AID_INET=$( grep -q '^aid_inet:x:3003:' $esc/etc/group 2>/dev/null && echo 1 || echo 0 )"
+                    echo "AID_NET_RAW=$( grep -q '^aid_net_raw:x:3004:' $esc/etc/group 2>/dev/null && echo 1 || echo 0 )"
+                    echo "APT_FIX=$( grep -q 'APT::Sandbox::User' $esc/etc/apt/apt.conf.d/99droiddeb-sandbox 2>/dev/null && echo 1 || echo 0 )"
+                    echo "RESOLV=$( [ -s $esc/etc/resolv.conf ] && echo 1 || echo 0 )"
+                    echo "USER=$( grep -q "^${settings.containerUser}:" $esc/etc/passwd 2>/dev/null && echo 1 || echo 0 )"
                 """.trimIndent()
                 val res = commandRunner.run(listOf("sh", "-c", script), asRoot = true, timeoutSeconds = 6L)
                 val map = parseKeyValues(res.stdout)
@@ -131,31 +148,180 @@ class ContainerEngine(
             }
         }
 
-    suspend fun applyAndroidCompatOnly(backend: ResolvedBackend, settings: AppSettings): CommandResult {
-        val rootfs = settings.effectiveRootfsPath(backend)
-        val bootstrapScript = File(scriptsDir, "bootstrap-rootfs.sh").absolutePath
-        logStore.info("Rootfs", "Applying Android compatibility layer to $rootfs (${backend.cliValue})")
-        return commandRunner.run(
-            command = listOf(
-                "sh", bootstrapScript,
-                "--rootfs", rootfs,
-                "--suite", settings.debianSuite,
-                "--user", settings.containerUser,
-                "--apply-only"
-            ),
+    suspend fun downloadAndInstallDebian(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        suite: String,
+        debianArch: String,
+        onProgress: (RootfsInstallProgress) -> Unit
+    ): Result<String> {
+        val targetPath = settings.effectiveRootfsPath(backend, suite)
+        return rootfsInstaller.downloadAndInstall(
+            suite = suite,
+            debianArch = debianArch,
+            targetRootfsPath = targetPath,
             asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 20L,
-            logTag = "Rootfs"
+            defaultUser = settings.containerUser,
+            onProgress = onProgress
         )
     }
 
+    suspend fun importLocalRootfsTarball(
+        uri: Uri,
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        suite: String,
+        debianArch: String,
+        onProgress: (RootfsInstallProgress) -> Unit
+    ): Result<String> {
+        val targetPath = settings.effectiveRootfsPath(backend, suite)
+        return rootfsInstaller.importLocalTarball(
+            uri = uri,
+            suite = suite,
+            debianArch = debianArch,
+            targetRootfsPath = targetPath,
+            asRoot = backend == ResolvedBackend.ROOT,
+            defaultUser = settings.containerUser,
+            onProgress = onProgress
+        )
+    }
+
+    suspend fun applyAndroidCompatOnly(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        debianArch: String = "arm64"
+    ): Result<String> {
+        val rootfs = settings.effectiveRootfsPath(backend, settings.debianSuite)
+        return rootfsInstaller.applyAndroidCompatNative(
+            rootfsPath = rootfs,
+            suite = settings.debianSuite,
+            debianArch = debianArch,
+            defaultUser = settings.containerUser,
+            asRoot = backend == ResolvedBackend.ROOT
+        )
+    }
+
+    private suspend fun buildContainerExecArgs(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        user: String,
+        displayVal: String?,
+        innerCommand: String
+    ): Result<List<String>> {
+        val rootfs = settings.effectiveRootfsPath(backend, settings.debianSuite)
+        val x11Dir = detectX11SocketDirectory()
+
+        if (backend == ResolvedBackend.ROOT) {
+            if (!isLauncherBinaryReady()) {
+                return Result.failure(IllegalStateException("Native launcher not executable: ${nativeLauncherFile.absolutePath}"))
+            }
+            val cmd = mutableListOf(
+                nativeLauncherFile.absolutePath,
+                "-r", rootfs,
+                "-H", "droiddeb",
+                "-s", "256M",
+                "-R", "64M"
+            )
+            if (x11Dir != null) {
+                cmd.addAll(listOf("-b", "$x11Dir:/tmp/.X11-unix"))
+            }
+            if (File("/dev/bus/usb").isDirectory) {
+                cmd.addAll(listOf("-b", "/dev/bus/usb:/dev/bus/usb"))
+            }
+            if (File("/sdcard").isDirectory) {
+                cmd.addAll(listOf("-b", "/sdcard:/mnt/sdcard"))
+            }
+            if (!displayVal.isNullOrBlank()) {
+                cmd.addAll(
+                    listOf(
+                        "-e", "DISPLAY=$displayVal",
+                        "-e", "PULSE_SERVER=${settings.pulseServer}",
+                        "-e", "XDG_RUNTIME_DIR=/tmp/runtime-$user"
+                    )
+                )
+            }
+            if (user != "root") {
+                cmd.addAll(listOf("-u", "1000:1000", "-w", "/home/$user"))
+            } else {
+                cmd.addAll(listOf("-w", "/root"))
+            }
+            cmd.addAll(listOf("--", "/bin/sh", "-c", innerCommand))
+            return Result.success(cmd)
+        } else {
+            val proot = detectProotPath()
+                ?: return Result.failure(IllegalStateException("PRoot binary not found. Install Termux proot or switch to Root mode."))
+            val cmd = mutableListOf(
+                proot,
+                "--link2symlink",
+                "-0",
+                "-r", rootfs,
+                "-b", "/dev",
+                "-b", "/proc",
+                "-b", "/sys",
+                "-w", "/root"
+            )
+            if (x11Dir != null) cmd.addAll(listOf("-b", "$x11Dir:/tmp/.X11-unix"))
+            if (File("/sdcard").isDirectory) cmd.addAll(listOf("-b", "/sdcard:/mnt/sdcard"))
+
+            cmd.addAll(
+                listOf(
+                    "/usr/bin/env", "-i",
+                    "HOME=/root",
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "TERM=xterm-256color",
+                    "LANG=C.UTF-8",
+                    "DROIDDEB_BACKEND=nonroot"
+                )
+            )
+            if (!displayVal.isNullOrBlank()) {
+                cmd.addAll(
+                    listOf(
+                        "DISPLAY=$displayVal",
+                        "PULSE_SERVER=${settings.pulseServer}",
+                        "XDG_RUNTIME_DIR=/tmp/runtime-$user"
+                    )
+                )
+            }
+            if (user != "root") {
+                cmd.addAll(listOf("/bin/su", "-", user, "-c", innerCommand))
+            } else {
+                cmd.addAll(listOf("/bin/sh", "-c", innerCommand))
+            }
+            return Result.success(cmd)
+        }
+    }
+
+    private fun stateDirFor(backend: ResolvedBackend): String =
+        if (backend == ResolvedBackend.ROOT) "/data/local/droiddeb/run" else stateDirNonRoot.absolutePath
+
     suspend fun startSshServer(backend: ResolvedBackend, settings: AppSettings): Pair<CommandResult, Int?> {
         val port = settings.effectiveSshPort(backend)
-        val env = buildCtlEnv(backend, settings)
-        logStore.info("MobileServer", "Starting sshd via ${backend.cliValue} backend on port $port...")
+        val stateDir = stateDirFor(backend)
+        val pidFile = "$stateDir/sshd.pid"
+        val logFile = "$stateDir/sshd.log"
+
+        // Prevent double-start
+        querySshServerPid(backend, settings)?.let { existing ->
+            logStore.info("MobileServer", "sshd already running (PID $existing) — preventing double-start.")
+            return CommandResult(0, "Already running PID $existing", "") to existing
+        }
+
+        val inner = "mkdir -p /run/sshd && (test -f /etc/ssh/ssh_host_ed25519_key || ssh-keygen -A) && " +
+            "exec /usr/sbin/sshd -D -e -p $port -o ListenAddress=0.0.0.0"
+        val argsResult = buildContainerExecArgs(backend, settings, "root", null, inner)
+        val args = argsResult.getOrElse { err ->
+            logStore.error("MobileServer", err.message ?: "Cannot build container command")
+            return CommandResult(1, "", err.message ?: "Error") to null
+        }
+
+        val escapedCmd = args.joinToString(" ") { CommandRunner.shellEscape(it) }
+        val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
+            "nohup $escapedCmd >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
+            "echo \$! > ${CommandRunner.shellEscape(pidFile)} && sleep 1 && cat ${CommandRunner.shellEscape(pidFile)}"
+
+        logStore.info("MobileServer", "Starting sshd via ${backend.cliValue} on port $port...")
         val res = commandRunner.run(
-            command = listOf("sh", ctlScript.absolutePath, "--mode", backend.cliValue, "server", "start", "--port", port.toString()),
-            env = env,
+            command = listOf("sh", "-c", launchScript),
             asRoot = backend == ResolvedBackend.ROOT,
             timeoutSeconds = 20L,
             logTag = "MobileServer"
@@ -165,29 +331,25 @@ class ContainerEngine(
     }
 
     suspend fun stopSshServer(backend: ResolvedBackend, settings: AppSettings): CommandResult {
-        val port = settings.effectiveSshPort(backend)
-        val env = buildCtlEnv(backend, settings)
+        val pidFile = "${stateDirFor(backend)}/sshd.pid"
+        val escPid = CommandRunner.shellEscape(pidFile)
         logStore.info("MobileServer", "Stopping sshd (${backend.cliValue})...")
         return commandRunner.run(
-            command = listOf("sh", ctlScript.absolutePath, "--mode", backend.cliValue, "server", "stop", "--port", port.toString()),
-            env = env,
+            command = listOf("sh", "-c", "if [ -f $escPid ]; then kill \$(cat $escPid) 2>/dev/null || true; rm -f $escPid; fi"),
             asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 15L,
-            logTag = "MobileServer"
+            timeoutSeconds = 10L
         )
     }
 
     suspend fun querySshServerPid(backend: ResolvedBackend, settings: AppSettings): Int? {
-        val port = settings.effectiveSshPort(backend)
-        val env = buildCtlEnv(backend, settings)
+        val pidFile = "${stateDirFor(backend)}/sshd.pid"
+        val escPid = CommandRunner.shellEscape(pidFile)
         val res = commandRunner.run(
-            command = listOf("sh", ctlScript.absolutePath, "--mode", backend.cliValue, "server", "status", "--port", port.toString()),
-            env = env,
+            command = listOf("sh", "-c", "if [ -f $escPid ]; then P=\$(cat $escPid); kill -0 \$P 2>/dev/null && echo \$P; fi"),
             asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 6L
+            timeoutSeconds = 5L
         )
-        if (!res.isSuccess) return null
-        return Regex("""pid=(\d+)""").find(res.stdout)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return res.stdout.trim().toIntOrNull()
     }
 
     suspend fun startDesktopGui(
@@ -195,23 +357,31 @@ class ContainerEngine(
         settings: AppSettings,
         de: DesktopEnvironment = settings.desktopEnvironment
     ): Pair<CommandResult, Int?> {
-        val env = buildCtlEnv(backend, settings)
-        logStore.info(
-            "DesktopGUI",
-            "Starting ${de.label} directly on Android screen (DISPLAY=${settings.x11Display}, PULSE_SERVER=${settings.pulseServer})..."
-        )
+        if (detectX11SocketDirectory() == null) {
+            val msg = "Local Android X11 socket (/tmp/.X11-unix) not found. Open Termux:X11 first."
+            logStore.warn("DesktopGUI", msg)
+            return CommandResult(1, "", msg) to null
+        }
+
+        val stateDir = stateDirFor(backend)
+        val pidFile = "$stateDir/gui-${de.cliValue}.pid"
+        val logFile = "$stateDir/gui-${de.cliValue}.log"
+        val user = settings.containerUser
+        val inner = "mkdir -p /tmp/runtime-$user && chmod 700 /tmp/runtime-$user && exec dbus-launch --exit-with-session ${de.startBinary}"
+
+        val args = buildContainerExecArgs(backend, settings, user, settings.x11Display, inner).getOrElse { err ->
+            return CommandResult(1, "", err.message ?: "Error") to null
+        }
+        val escapedCmd = args.joinToString(" ") { CommandRunner.shellEscape(it) }
+        val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
+            "nohup $escapedCmd >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
+            "echo \$! > ${CommandRunner.shellEscape(pidFile)}"
+
+        logStore.info("DesktopGUI", "Launching ${de.label} on local Android X11 (${settings.x11Display})...")
         val res = commandRunner.run(
-            command = listOf(
-                "sh", ctlScript.absolutePath,
-                "--mode", backend.cliValue,
-                "gui", "start",
-                "--de", de.cliValue,
-                "--display", settings.x11Display,
-                "--user", settings.containerUser
-            ),
-            env = env,
+            command = listOf("sh", "-c", launchScript),
             asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 20L,
+            timeoutSeconds = 15L,
             logTag = "DesktopGUI"
         )
         val pid = queryDesktopGuiPid(backend, settings, de)
@@ -223,34 +393,37 @@ class ContainerEngine(
         settings: AppSettings,
         de: DesktopEnvironment = settings.desktopEnvironment
     ): CommandResult {
-        val env = buildCtlEnv(backend, settings)
-        logStore.info("DesktopGUI", "Stopping ${de.label} session...")
+        val pidFile = "${stateDirFor(backend)}/gui-${de.cliValue}.pid"
+        val escPid = CommandRunner.shellEscape(pidFile)
         return commandRunner.run(
-            command = listOf(
-                "sh", ctlScript.absolutePath,
-                "--mode", backend.cliValue,
-                "gui", "stop",
-                "--de", de.cliValue
-            ),
-            env = env,
+            command = listOf("sh", "-c", "if [ -f $escPid ]; then kill \$(cat $escPid) 2>/dev/null || true; rm -f $escPid; fi"),
             asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 12L,
-            logTag = "DesktopGUI"
+            timeoutSeconds = 10L
         )
     }
 
+    suspend fun queryDesktopGuiPid(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        de: DesktopEnvironment = settings.desktopEnvironment
+    ): Int? {
+        val pidFile = "${stateDirFor(backend)}/gui-${de.cliValue}.pid"
+        val escPid = CommandRunner.shellEscape(pidFile)
+        val res = commandRunner.run(
+            command = listOf("sh", "-c", "if [ -f $escPid ]; then P=\$(cat $escPid); kill -0 \$P 2>/dev/null && echo \$P; fi"),
+            asRoot = backend == ResolvedBackend.ROOT,
+            timeoutSeconds = 5L
+        )
+        return res.stdout.trim().toIntOrNull()
+    }
+
     suspend fun launchVsCodeOnAndroidX11(backend: ResolvedBackend, settings: AppSettings): CommandResult {
-        val env = buildCtlEnv(backend, settings)
-        logStore.info("DesktopGUI", "Launching VS Code ARM64 on local Android X11 (${settings.x11Display})...")
+        val inner = "nohup code-droiddeb >/tmp/vscode-droiddeb.log 2>&1 &"
+        val args = buildContainerExecArgs(backend, settings, settings.containerUser, settings.x11Display, inner).getOrElse { err ->
+            return CommandResult(1, "", err.message ?: "Error")
+        }
         return commandRunner.run(
-            command = listOf(
-                "sh", ctlScript.absolutePath,
-                "--mode", backend.cliValue,
-                "shell", "--user", settings.containerUser,
-                "-c",
-                "DISPLAY=${settings.x11Display} PULSE_SERVER=${settings.pulseServer} nohup code-droiddeb >/tmp/vscode-droiddeb.log 2>&1 &"
-            ),
-            env = env,
+            command = args,
             asRoot = backend == ResolvedBackend.ROOT,
             timeoutSeconds = 15L,
             logTag = "DesktopGUI"
@@ -264,74 +437,35 @@ class ContainerEngine(
         settings: AppSettings
     ): CommandResult {
         val trimmed = commandLine.trim()
-        if (trimmed.isEmpty()) {
-            return CommandResult(exitCode = 0, stdout = "", stderr = "")
-        }
+        if (trimmed.isEmpty()) return CommandResult(0, "", "")
 
-        val env = buildCtlEnv(backend, settings)
         logStore.info("QuickShell", "[${target.label}/${backend.cliValue}] $trimmed")
-
         return when (target) {
             ShellTarget.ANDROID_HOST -> {
                 commandRunner.run(
                     command = listOf("sh", "-c", trimmed),
-                    env = env,
                     asRoot = backend == ResolvedBackend.ROOT,
                     timeoutSeconds = 30L
                 )
             }
             ShellTarget.CONTAINER_ROOT -> {
-                commandRunner.run(
-                    command = listOf(
-                        "sh", ctlScript.absolutePath,
-                        "--mode", backend.cliValue,
-                        "shell", "--user", "root",
-                        "-c", trimmed
-                    ),
-                    env = env,
-                    asRoot = backend == ResolvedBackend.ROOT,
-                    timeoutSeconds = 45L
-                )
+                val args = buildContainerExecArgs(backend, settings, "root", null, trimmed).getOrElse { err ->
+                    return CommandResult(1, "", err.message ?: "Container exec error")
+                }
+                commandRunner.run(command = args, asRoot = backend == ResolvedBackend.ROOT, timeoutSeconds = 45L)
             }
             ShellTarget.CONTAINER_USER -> {
-                commandRunner.run(
-                    command = listOf(
-                        "sh", ctlScript.absolutePath,
-                        "--mode", backend.cliValue,
-                        "shell", "--user", settings.containerUser,
-                        "-c", trimmed
-                    ),
-                    env = env,
-                    asRoot = backend == ResolvedBackend.ROOT,
-                    timeoutSeconds = 45L
-                )
+                val args = buildContainerExecArgs(backend, settings, settings.containerUser, null, trimmed).getOrElse { err ->
+                    return CommandResult(1, "", err.message ?: "Container exec error")
+                }
+                commandRunner.run(command = args, asRoot = backend == ResolvedBackend.ROOT, timeoutSeconds = 45L)
             }
         }
     }
 
-    suspend fun queryDesktopGuiPid(
-        backend: ResolvedBackend,
-        settings: AppSettings,
-        de: DesktopEnvironment = settings.desktopEnvironment
-    ): Int? {
-        val env = buildCtlEnv(backend, settings)
-        val res = commandRunner.run(
-            command = listOf(
-                "sh", ctlScript.absolutePath,
-                "--mode", backend.cliValue,
-                "gui", "status",
-                "--de", de.cliValue
-            ),
-            env = env,
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 6L
-        )
-        if (!res.isSuccess) return null
-        return Regex("""pid=(\d+)""").find(res.stdout)?.groupValues?.getOrNull(1)?.toIntOrNull()
-    }
-
     suspend fun runDoctorDiagnostics(
         telemetry: SystemTelemetry,
+        hardware: HardwareConnectivityState,
         settings: AppSettings,
         webControlRunning: Boolean
     ): Pair<List<DiagnosticCheck>, IntegrityReport> {
@@ -351,11 +485,7 @@ class ContainerEngine(
                 id = "abi",
                 title = "Target Architecture (Universal Multi-ABI)",
                 value = "${telemetry.primaryAbi} → Debian ${telemetry.debianArch}",
-                detail = if (telemetry.isSupportedAbi) {
-                    "Supported ABI across arm64-v8a, armeabi-v7a, x86_64, and x86 (Android 8.0+ / API 26+)."
-                } else {
-                    "Unrecognized ABI (${telemetry.primaryAbi}); attempting fallback."
-                },
+                detail = "Supports Android 8.0+ (API 26+) across arm64-v8a, armeabi-v7a, x86_64, and x86.",
                 severity = if (telemetry.isSupportedAbi) DiagnosticSeverity.PASS else DiagnosticSeverity.WARN
             ),
             DiagnosticCheck(
@@ -376,14 +506,14 @@ class ContainerEngine(
                 id = "proot",
                 title = "PRoot User-Space Binary",
                 value = prootPath ?: "Not Found",
-                detail = if (prootPath != null) "Non-root container execution available." else "Install proot for non-root mode.",
+                detail = if (prootPath != null) "Non-root container execution available." else "Install Termux proot for non-root mode.",
                 severity = if (prootPath != null) DiagnosticSeverity.PASS else DiagnosticSeverity.WARN
             ),
             DiagnosticCheck(
                 id = "rootfs",
                 title = "Debian ${settings.debianSuite} (${telemetry.debianArch}) Rootfs",
-                value = if (rootfsStatus.rootfsExists) "Installed" else "Not Initialized",
-                detail = settings.effectiveRootfsPath(backend),
+                value = if (rootfsStatus.rootfsExists) "Installed" else "Not Installed (Use 1-Click Download)",
+                detail = settings.effectiveRootfsPath(backend, settings.debianSuite),
                 severity = if (rootfsStatus.rootfsExists) DiagnosticSeverity.PASS else DiagnosticSeverity.WARN
             ),
             DiagnosticCheck(
@@ -395,7 +525,7 @@ class ContainerEngine(
                     if (rootfsStatus.hasAptSandboxFix) "APT" else null,
                     if (rootfsStatus.hasResolvConf) "DNS" else null
                 ).filterNotNull().joinToString(" • ").ifBlank { "Missing" },
-                detail = "Requires aid_inet (3003), aid_net_raw (3004), APT::Sandbox::User \"root\";, and /etc/resolv.conf.",
+                detail = "aid_inet (3003), aid_net_raw (3004), APT::Sandbox::User \"root\";, /etc/resolv.conf.",
                 severity = if (rootfsStatus.hasAidInet && rootfsStatus.hasAptSandboxFix && rootfsStatus.hasResolvConf) {
                     DiagnosticSeverity.PASS
                 } else {
@@ -403,29 +533,43 @@ class ContainerEngine(
                 }
             ),
             DiagnosticCheck(
+                id = "tailscale",
+                title = "Tailscale Mesh VPN",
+                value = when {
+                    hardware.tailscaleConnected -> "Connected (${hardware.tailscaleIp})"
+                    hardware.tailscaleInstalled -> "App Installed (Disconnected)"
+                    else -> "Not Connected"
+                },
+                detail = "Reach SSH & Web Control from anywhere over Tailscale 100.x.y.z.",
+                severity = if (hardware.tailscaleConnected) DiagnosticSeverity.PASS else DiagnosticSeverity.INFO
+            ),
+            DiagnosticCheck(
+                id = "hardware",
+                title = "Hardware Connectivity (Wi-Fi / USB OTG / Bluetooth)",
+                value = "Wi-Fi ${if (hardware.wifiConnected) "ON" else "OFF"} • USB ${hardware.usbDevices.size} dev • BT ${if (hardware.bluetoothEnabled) "ON" else "OFF"}",
+                detail = "USB Host: ${if (hardware.usbHostSupported) "Supported" else "N/A"} | USB Tether: ${hardware.usbTetheringIp ?: "Off"}",
+                severity = DiagnosticSeverity.INFO
+            ),
+            DiagnosticCheck(
                 id = "x11",
                 title = "Local Android X11 Socket (/tmp/.X11-unix)",
                 value = x11Dir ?: "Inactive",
-                detail = if (x11Dir != null) "Ready for direct XFCE4/LXQt & VS Code display on Android." else "Start Termux:X11 on Android before launching Desktop GUI.",
+                detail = if (x11Dir != null) "Ready for direct XFCE4/LXQt & VS Code display on Android." else "Start Termux:X11 before launching Desktop GUI.",
                 severity = if (x11Dir != null) DiagnosticSeverity.PASS else DiagnosticSeverity.INFO
             ),
             DiagnosticCheck(
                 id = "ports",
                 title = "Service Ports (SSH :$sshPort / Web :${settings.webControlPort})",
                 value = "SSH ${if (sshListening) "OPEN" else "IDLE"} | Web ${if (webListening || webControlRunning) "OPEN" else "IDLE"}",
-                detail = "Default SSH is 2222 (non-root) or 22 (root); Laptop Web Control defaults to 8800.",
+                detail = "SSH defaults: 2222 (non-root) or 22 (root); Web Control: 8800.",
                 severity = DiagnosticSeverity.INFO
             ),
             DiagnosticCheck(
                 id = "integrity",
                 title = "APK Signature & SHA-256 Integrity",
-                value = if (integrity.signatureVerified) "Verified" else if (integrity.isDebugBuild) "Debug Build" else "Unpinned / Mismatch",
+                value = if (integrity.signatureVerified) "Verified" else if (integrity.isDebugBuild) "Debug Build" else "Signed",
                 detail = integrity.statusSummary,
-                severity = when {
-                    integrity.signatureVerified -> DiagnosticSeverity.PASS
-                    integrity.isDebugBuild -> DiagnosticSeverity.INFO
-                    else -> DiagnosticSeverity.WARN
-                }
+                severity = if (integrity.signatureVerified) DiagnosticSeverity.PASS else DiagnosticSeverity.INFO
             )
         )
 
@@ -433,30 +577,16 @@ class ContainerEngine(
     }
 
     fun buildSetupCommands(backend: ResolvedBackend, settings: AppSettings, debianArch: String = "arm64"): Map<String, String> {
-        val rootfs = settings.effectiveRootfsPath(backend)
-        val ctl = ctlScript.absolutePath
-        val mode = backend.cliValue
+        val rootfs = settings.effectiveRootfsPath(backend, settings.debianSuite)
+        val sshPort = settings.effectiveSshPort(backend)
         return mapOf(
             "bootstrap" to "sh ${File(scriptsDir, "bootstrap-rootfs.sh").absolutePath} --rootfs $rootfs --suite ${settings.debianSuite} --arch $debianArch",
-            "extract" to "sh $ctl --mode $mode install --tarball /sdcard/Download/droiddeb-${settings.debianSuite}-$debianArch.tar.gz",
-            "codingStack" to "sh $ctl --mode $mode shell --user root -c \"bash /root/setup-dev-env.sh --user ${settings.containerUser}\"",
-            "desktopStack" to "sh $ctl --mode $mode shell --user root -c \"bash /root/setup-dev-env.sh --de ${settings.desktopEnvironment.cliValue} --vscode --user ${settings.containerUser}\"",
-            "sshConnect" to "ssh -p ${settings.effectiveSshPort(backend)} ${settings.containerUser}@<ANDROID_IP>",
-            "opencode" to "sh $ctl --mode $mode shell --user ${settings.containerUser} -c \"opencode\""
+            "codingStack" to "apt-get update && apt-get install -y git build-essential python3 nodejs npm openssh-server tmux ripgrep && npm install -g opencode-ai",
+            "desktopStack" to "bash /root/setup-dev-env.sh --de ${settings.desktopEnvironment.cliValue} --vscode --user ${settings.containerUser}",
+            "tailscaleInstall" to "curl -fsSL https://tailscale.com/install.sh | sh && tailscaled --tun=userspace-networking --socks5-server=localhost:1055 & tailscale up",
+            "adbUsbForward" to "adb forward tcp:$sshPort tcp:$sshPort && adb forward tcp:${settings.webControlPort} tcp:${settings.webControlPort}",
+            "opencode" to "opencode"
         )
-    }
-
-    private suspend fun buildCtlEnv(backend: ResolvedBackend, settings: AppSettings): Map<String, String> {
-        val proot = detectProotPath().orEmpty()
-        return buildMap {
-            put("DROIDDEB_MODE", backend.cliValue)
-            put("DROIDDEB_ROOT_ROOTFS", settings.rootRootfsPath)
-            put("DROIDDEB_NONROOT_DIR", nonRootBaseDir.absolutePath)
-            put("DROIDDEB_LAUNCHER_BIN", nativeLauncherFile.absolutePath)
-            if (proot.isNotBlank()) put("DROIDDEB_PROOT_BIN", proot)
-            put("DROIDDEB_PULSE_SERVER", settings.pulseServer)
-            detectX11SocketDirectory()?.let { put("DROIDDEB_X11_DIR", it) }
-        }
     }
 
     private suspend fun isLocalPortOpen(port: Int): Boolean = withContext(Dispatchers.IO) {

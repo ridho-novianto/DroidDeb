@@ -6,6 +6,9 @@
 package com.droiddeb.app.ui
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.droiddeb.app.DroidDebApp
@@ -20,9 +23,6 @@ import com.droiddeb.app.core.ServiceItem
 import com.droiddeb.app.core.ShellLine
 import com.droiddeb.app.core.ShellTarget
 import com.droiddeb.app.service.DroidDebForegroundService
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import com.droiddeb.app.web.EmbeddedWebControlServer
 import com.droiddeb.app.web.WebControlDelegate
 import kotlinx.coroutines.delay
@@ -32,6 +32,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class DroidDebViewModel(application: Application) : AndroidViewModel(application), WebControlDelegate {
 
@@ -40,6 +43,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
     private val engine = container.containerEngine
     private val settingsRepo = container.settingsRepository
     private val metrics = container.metricsCollector
+    private val hardwareMonitor = container.hardwareMonitor
     private val logStore = container.logStore
 
     private val webServer = EmbeddedWebControlServer(
@@ -67,7 +71,8 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                         resolvedBackend = backend,
                         network = metrics.collectNetworkInfo(
                             nextSettings.effectiveSshPort(backend),
-                            nextSettings.webControlPort
+                            nextSettings.webControlPort,
+                            state.hardware
                         )
                     )
                 }
@@ -109,20 +114,23 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             while (isActive) {
                 val state = _uiState.value
                 val tel = metrics.collectTelemetry()
+                val hw = hardwareMonitor.collect()
                 val net = metrics.collectNetworkInfo(
                     state.settings.effectiveSshPort(state.resolvedBackend),
-                    state.settings.webControlPort
+                    state.settings.webControlPort,
+                    hw
                 )
                 val x11Ready = engine.detectX11SocketDirectory() != null
                 _uiState.update {
                     it.copy(
                         telemetry = tel,
+                        hardware = hw,
                         network = net,
                         x11SocketDetected = x11Ready
                     )
                 }
                 rebuildDerivedLists()
-                delay(3000L)
+                delay(3500L)
             }
         }
     }
@@ -136,23 +144,27 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(isBusy = true) }
             val currentSettings = settingsRepo.settings.value
             val tel = metrics.collectTelemetry()
+            val hw = hardwareMonitor.collect()
             val suOk = engine.detectSuAvailable()
             val prootOk = engine.detectProotPath() != null
             val launcherOk = engine.isLauncherBinaryReady()
             val backend = engine.resolveBackend(currentSettings.executionMode, suOk)
             val rootfs = engine.inspectRootfs(backend, currentSettings)
+            val hasBookworm = engine.isSuiteInstalled(backend, currentSettings, "bookworm")
+            val hasTrixie = engine.isSuiteInstalled(backend, currentSettings, "trixie")
             val sshPid = DroidDebForegroundService.sshdPid.value ?: engine.querySshServerPid(backend, currentSettings)
             val guiPid = engine.queryDesktopGuiPid(backend, currentSettings, currentSettings.desktopEnvironment)
             val x11Ready = engine.detectX11SocketDirectory() != null
             val net = metrics.collectNetworkInfo(
                 currentSettings.effectiveSshPort(backend),
-                currentSettings.webControlPort
+                currentSettings.webControlPort,
+                hw
             )
 
             var diagnostics = _uiState.value.diagnostics
             var integrity = _uiState.value.integrityReport
             if (runDoctor || diagnostics.isEmpty()) {
-                val (checks, rep) = engine.runDoctorDiagnostics(tel, currentSettings, webServer.isRunning.value)
+                val (checks, rep) = engine.runDoctorDiagnostics(tel, hw, currentSettings, webServer.isRunning.value)
                 diagnostics = checks
                 integrity = rep
             }
@@ -160,12 +172,15 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             _uiState.update {
                 it.copy(
                     telemetry = tel,
+                    hardware = hw,
                     network = net,
                     suAvailable = suOk,
                     prootAvailable = prootOk,
                     launcherBinaryReady = launcherOk,
                     resolvedBackend = backend,
                     rootfsStatus = rootfs,
+                    bookwormInstalled = hasBookworm,
+                    trixieInstalled = hasTrixie,
                     sshdPid = sshPid,
                     sshdRunning = sshPid != null,
                     desktopGuiPid = guiPid,
@@ -189,19 +204,69 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
     fun setDebianSuite(suite: String) {
         val clean = if (suite == "trixie") "trixie" else "bookworm"
         settingsRepo.update { it.copy(debianSuite = clean) }
-        logStore.info("Rootfs", "Target Debian suite set to $clean (arm64 minbase)")
-        refreshAll()
+        logStore.info("Rootfs", "Active Debian suite switched to $clean")
+        refreshAll(runDoctor = true)
+    }
+
+    fun downloadAndInstallDebian(suite: String = _uiState.value.settings.debianSuite) {
+        if (_uiState.value.installProgress.inProgress) return
+        viewModelScope.launch {
+            setDebianSuite(suite)
+            val state = _uiState.value
+            val result = engine.downloadAndInstallDebian(
+                backend = state.resolvedBackend,
+                settings = state.settings.copy(debianSuite = suite),
+                suite = suite,
+                debianArch = state.telemetry.debianArch,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(installProgress = progress) }
+                }
+            )
+            result.onSuccess { msg ->
+                logStore.info("Rootfs", msg)
+            }.onFailure { err ->
+                logStore.error("Rootfs", "Download/install error: ${err.message}")
+            }
+            refreshAll(runDoctor = true)
+        }
+    }
+
+    fun importLocalTarball(uri: Uri) {
+        if (_uiState.value.installProgress.inProgress) return
+        viewModelScope.launch {
+            val state = _uiState.value
+            val result = engine.importLocalRootfsTarball(
+                uri = uri,
+                backend = state.resolvedBackend,
+                settings = state.settings,
+                suite = state.settings.debianSuite,
+                debianArch = state.telemetry.debianArch,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(installProgress = progress) }
+                }
+            )
+            result.onSuccess { msg ->
+                logStore.info("Rootfs", msg)
+            }.onFailure { err ->
+                logStore.error("Rootfs", "Import error: ${err.message}")
+            }
+            refreshAll(runDoctor = true)
+        }
     }
 
     fun applyAndroidCompatLayer() {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
             val state = _uiState.value
-            val result = engine.applyAndroidCompatOnly(state.resolvedBackend, state.settings)
-            if (result.isSuccess) {
-                logStore.info("Rootfs", "Android compatibility layer applied successfully.")
-            } else {
-                logStore.error("Rootfs", "Compat apply failed (${result.exitCode}): ${result.stderr}")
+            val result = engine.applyAndroidCompatOnly(
+                backend = state.resolvedBackend,
+                settings = state.settings,
+                debianArch = state.telemetry.debianArch
+            )
+            result.onSuccess { msg ->
+                logStore.info("Rootfs", msg)
+            }.onFailure { err ->
+                logStore.error("Rootfs", "Compat apply failed: ${err.message}")
             }
             refreshAll(runDoctor = true)
         }
@@ -289,6 +354,44 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                 logStore.warn("DesktopGUI", "VS Code launch returned ${res.exitCode}: ${res.stderr}")
             }
             _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun openTailscaleApp() {
+        if (!hardwareMonitor.launchAppPackage("com.tailscale.ipn")) {
+            logStore.warn("Tailscale", "Tailscale Android app not installed. Opening Play Store / download page...")
+            openExternalUrl("https://tailscale.com/download/android")
+        }
+    }
+
+    fun openTermuxX11App() {
+        if (!hardwareMonitor.launchAppPackage("com.termux.x11")) {
+            logStore.warn("DesktopGUI", "Termux:X11 not installed. Opening Termux:X11 releases...")
+            openExternalUrl("https://github.com/termux/termux-x11/releases")
+        }
+    }
+
+    fun requestUsbPermission(deviceName: String) {
+        val requested = hardwareMonitor.requestUsbPermission(deviceName)
+        logStore.info("USB", if (requested) "Requested Android USB OTG permission for $deviceName" else "USB device not found")
+        refreshAll()
+    }
+
+    fun openAndroidSettings(action: String) {
+        runCatching {
+            val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+        }.onFailure {
+            runCatching {
+                appContext.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+
+    private fun openExternalUrl(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
         }
     }
 
@@ -406,8 +509,8 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             val services = listOf(
                 ServiceItem(
                     id = "sshd",
-                    name = "OpenSSH Server (sshd)",
-                    description = "Debian container SSH daemon (${state.resolvedBackend.cliValue})",
+                    name = "OpenSSH Server",
+                    description = "Debian SSH daemon (${state.resolvedBackend.cliValue})",
                     port = sshPort,
                     pid = state.sshdPid,
                     health = when {
@@ -415,43 +518,43 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                         state.foregroundServiceRunning -> ServiceHealth.WARNING
                         else -> ServiceHealth.STOPPED
                     },
-                    detail = if (state.sshdRunning) "PID ${state.sshdPid}" else "Port :$sshPort"
-                ),
-                ServiceItem(
-                    id = "fgs",
-                    name = "DroidDeb ForegroundService",
-                    description = "Persistent Android background host + WakeLock guard",
-                    health = if (state.foregroundServiceRunning) ServiceHealth.RUNNING else ServiceHealth.STOPPED,
-                    detail = if (state.wakeLockHeld) "WakeLock HELD" else "WakeLock OFF"
+                    detail = if (state.sshdRunning) "PID ${state.sshdPid} • :$sshPort" else "Port :$sshPort"
                 ),
                 ServiceItem(
                     id = "web",
-                    name = "Laptop Web Control HTTP",
-                    description = "Token-authenticated telemetry & action panel for laptop browser",
+                    name = "Laptop Web Control",
+                    description = "Token-protected HTTP dashboard for laptop browser",
                     port = state.settings.webControlPort,
                     health = if (state.webControlRunning) ServiceHealth.RUNNING else ServiceHealth.STOPPED,
-                    detail = if (state.webControlRunning) "LAN :${state.settings.webControlPort}" else "Stopped"
+                    detail = if (state.webControlRunning) "LAN/Tailscale :${state.settings.webControlPort}" else "Port :${state.settings.webControlPort}"
                 ),
                 ServiceItem(
                     id = "gui",
                     name = "Android X11 Desktop (${state.settings.desktopEnvironment.cliValue.uppercase()})",
-                    description = "Direct Android display via /tmp/.X11-unix (${state.settings.x11Display})",
+                    description = "Direct display via /tmp/.X11-unix (${state.settings.x11Display})",
                     pid = state.desktopGuiPid,
                     health = when {
                         state.desktopGuiRunning -> ServiceHealth.RUNNING
                         state.x11SocketDetected -> ServiceHealth.STOPPED
                         else -> ServiceHealth.WARNING
                     },
-                    detail = if (state.desktopGuiRunning) "DISPLAY=${state.settings.x11Display}" else if (state.x11SocketDetected) "X11 Ready" else "Start Termux:X11"
+                    detail = if (state.desktopGuiRunning) "DISPLAY=${state.settings.x11Display}" else if (state.x11SocketDetected) "Termux:X11 Ready" else "Start Termux:X11"
+                ),
+                ServiceItem(
+                    id = "tailscale",
+                    name = "Tailscale Mesh VPN",
+                    description = "Encrypted remote access from any network",
+                    health = if (state.hardware.tailscaleConnected) ServiceHealth.RUNNING else ServiceHealth.STOPPED,
+                    detail = state.hardware.tailscaleIp ?: if (state.hardware.tailscaleInstalled) "App Ready" else "Not Installed"
                 )
             )
 
             val (bannerMsg, bannerHealth) = when {
-                !state.telemetry.isSupportedAbi -> "Unrecognized ABI (${state.telemetry.primaryAbi}). Multi-ABI supports arm64-v8a, armeabi-v7a, x86_64, x86." to ServiceHealth.WARNING
-                !state.rootfsStatus.rootfsExists -> "Backend ${state.resolvedBackend.displayName} ready — Debian ${state.settings.debianSuite} (${state.telemetry.debianArch}) rootfs not initialized yet." to ServiceHealth.WARNING
-                state.sshdRunning && state.webControlRunning -> "All core systems nominal • SSH :$sshPort & Laptop Web Control :${state.settings.webControlPort} active." to ServiceHealth.RUNNING
-                state.sshdRunning -> "Debian Mobile Server healthy on SSH :$sshPort (${state.resolvedBackend.cliValue})." to ServiceHealth.RUNNING
-                else -> "Debian ${state.settings.debianSuite} (${state.telemetry.debianArch}) rootfs ready • Standby (${state.resolvedBackend.cliValue})." to ServiceHealth.RUNNING
+                state.installProgress.inProgress -> "${state.installProgress.stage} ${state.installProgress.detail}" to ServiceHealth.WARNING
+                !state.rootfsStatus.rootfsExists -> "Debian ${state.settings.debianSuite} belum terpasang — buka tab Debian lalu klik 1-Click Download & Install." to ServiceHealth.WARNING
+                state.sshdRunning && state.hardware.tailscaleConnected -> "Semua sistem sehat • SSH :$sshPort aktif (LAN & Tailscale ${state.hardware.tailscaleIp})." to ServiceHealth.RUNNING
+                state.sshdRunning -> "DroidDeb Mobile Server aktif di SSH :$sshPort (${state.resolvedBackend.cliValue})." to ServiceHealth.RUNNING
+                else -> "Debian ${state.settings.debianSuite} (${state.telemetry.debianArch}) siap dijalankan • Standby." to ServiceHealth.RUNNING
             }
 
             state.copy(
@@ -462,19 +565,27 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // --- WebControlDelegate implementation for Laptop Web Control Panel ---
+    // --- WebControlDelegate implementation ---
 
     override fun buildStatusJson(): String {
         val s = _uiState.value
         val sshPort = s.settings.effectiveSshPort(s.resolvedBackend)
         val tempJson = s.telemetry.temperatureCelsius?.toString() ?: "null"
+        val tsIp = s.hardware.tailscaleIp?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"
+        val usbIp = s.hardware.usbTetheringIp?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"
         return """
             {
               "product": "${EmbeddedWebControlServer.jsonEscape(CopyrightInfo.PRODUCT_NAME)}",
               "copyright": "${EmbeddedWebControlServer.jsonEscape(CopyrightInfo.NOTICE_LINE)}",
               "mode": "${s.settings.executionMode.cliValue}",
               "backend": "${s.resolvedBackend.cliValue}",
+              "suite": "${s.settings.debianSuite}",
+              "arch": "${s.telemetry.debianArch}",
               "localIp": "${EmbeddedWebControlServer.jsonEscape(s.network.localIp)}",
+              "tailscaleIp": $tsIp,
+              "usbTetheringIp": $usbIp,
+              "usbOtgDevices": ${s.hardware.usbDevices.size},
+              "bluetoothEnabled": ${s.hardware.bluetoothEnabled},
               "hostname": "${EmbeddedWebControlServer.jsonEscape(s.network.hostname)}",
               "sshPort": $sshPort,
               "webControlPort": ${s.settings.webControlPort},
@@ -484,7 +595,6 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
               "wakeLockHeld": ${s.wakeLockHeld},
               "desktopGuiRunning": ${s.desktopGuiRunning},
               "desktopEnvironment": "${s.settings.desktopEnvironment.cliValue}",
-              "x11SocketDetected": ${s.x11SocketDetected},
               "rootfsInstalled": ${s.rootfsStatus.rootfsExists},
               "cpuLoadPercent": ${s.telemetry.cpuLoadPercent},
               "temperatureCelsius": $tempJson,

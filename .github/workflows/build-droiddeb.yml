@@ -63,7 +63,7 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Configure Release Signing (when GitHub Secrets are provided)
+      - name: Configure Release Signing (always produces installable signed Release APK)
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -75,26 +75,39 @@ jobs:
           set -euo pipefail
           if [[ -n "${KEYSTORE_BASE64:-}" && -n "${KEYSTORE_PASSWORD:-}" && -n "${KEY_ALIAS:-}" && -n "${KEY_PASSWORD:-}" ]]; then
             printf '%s' "$KEYSTORE_BASE64" | base64 -d > droiddeb-release.jks
+            STORE_PASS="${KEYSTORE_PASSWORD}"
+            ALIAS="${KEY_ALIAS}"
+            KEY_PASS="${KEY_PASSWORD}"
+            SIGN_MODE="custom"
+          else
+            STORE_PASS="DroidDebRelease2026!"
+            ALIAS="droiddeb"
+            KEY_PASS="DroidDebRelease2026!"
+            keytool -genkeypair -v \
+              -keystore droiddeb-release.jks \
+              -keyalg RSA -keysize 4096 -validity 10000 \
+              -alias "$ALIAS" \
+              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=Muhammad Slamet Ridho Novianto, OU=DroidDeb, O=DroidDeb, C=ID"
+            SIGN_MODE="ci-auto"
+          fi
 
-            CERT_SHA="${EXPECTED_CERT_SHA256:-}"
-            if [[ -z "$CERT_SHA" ]]; then
-              CERT_SHA="$(keytool -list -v -keystore droiddeb-release.jks -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" \
-                | awk '/SHA256:/ { gsub(/:/, "", $2); print toupper($2); exit }')"
-            fi
+          CERT_SHA="${EXPECTED_CERT_SHA256:-}"
+          if [[ -z "$CERT_SHA" ]]; then
+            CERT_SHA="$(keytool -list -v -keystore droiddeb-release.jks -alias "$ALIAS" -storepass "$STORE_PASS" \
+              | awk '/SHA256:/ { gsub(/:/, "", $2); print toupper($2); exit }')"
+          fi
 
-            cat > keystore.properties <<EOF
+          cat > keystore.properties <<EOF
           storeFile=droiddeb-release.jks
-          storePassword=${KEYSTORE_PASSWORD}
-          keyAlias=${KEY_ALIAS}
-          keyPassword=${KEY_PASSWORD}
+          storePassword=${STORE_PASS}
+          keyAlias=${ALIAS}
+          keyPassword=${KEY_PASS}
           expectedCertSha256=${CERT_SHA}
           EOF
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing configured (SHA-256 pinned to IntegrityChecker)."
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "GitHub Secrets for release signing not configured; Release APK will be built unsigned."
-          fi
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "sign_mode=${SIGN_MODE}" >> "$GITHUB_OUTPUT"
+          echo "Release signing configured (${SIGN_MODE}, SHA-256 pinned: ${CERT_SHA})."
 
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
@@ -107,11 +120,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/launchers
           cp app/build/outputs/apk/debug/app-debug.apk dist/DroidDeb-universal-debug.apk
-          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
-            cp app/build/outputs/apk/release/app-release.apk dist/DroidDeb-universal-release-signed.apk
-          else
-            cp app/build/outputs/apk/release/app-release-unsigned.apk dist/DroidDeb-universal-release-unsigned.apk
-          fi
+          cp app/build/outputs/apk/release/app-release.apk dist/DroidDeb-universal-release.apk
           cp native/build/droiddeb-launcher-* dist/launchers/
           (cd dist && sha256sum DroidDeb-universal-*.apk launchers/* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt

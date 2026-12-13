@@ -28,14 +28,28 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Permission result handled gracefully by ForegroundService notification channel */ }
+    ) { /* handled gracefully */ }
+
+    private val bluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshAll()
+    }
+
+    private val tarballPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importLocalTarball(uri)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(0xFF10090C.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(0xFF10090C.toInt())
+            navigationBarStyle = SystemBarStyle.dark(0xFF160C10.toInt())
         )
 
         requestNotificationPermissionIfNeeded()
@@ -43,7 +57,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             DroidDebTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                DroidDebShell(state = uiState, viewModel = viewModel)
+                DroidDebShell(
+                    state = uiState,
+                    viewModel = viewModel,
+                    onPickLocalTarball = {
+                        tarballPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRequestBluetoothPermission = {
+                        requestBluetoothPermissionIfNeeded()
+                    }
+                )
             }
         }
     }
@@ -57,6 +80,22 @@ class MainActivity : ComponentActivity() {
             if (!granted) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    private fun requestBluetoothPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                viewModel.refreshAll()
+            }
+        } else {
+            viewModel.refreshAll()
         }
     }
 }

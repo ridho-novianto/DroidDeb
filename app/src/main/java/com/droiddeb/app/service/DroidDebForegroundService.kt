@@ -12,10 +12,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.droiddeb.app.DroidDebApp
 import com.droiddeb.app.MainActivity
 import com.droiddeb.app.R
@@ -49,7 +51,17 @@ class DroidDebForegroundService : Service() {
                     refreshNotification("DroidDeb Mobile Server active")
                     return START_STICKY
                 }
-                startForeground(NOTIFICATION_ID, buildNotification("Starting Debian Mobile Server..."))
+                val initialNotification = buildNotification("Starting Debian Mobile Server...")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    ServiceCompat.startForeground(
+                        this,
+                        NOTIFICATION_ID,
+                        initialNotification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, initialNotification)
+                }
                 _isRunning.value = true
 
                 val settings = container.settingsRepository.settings.value

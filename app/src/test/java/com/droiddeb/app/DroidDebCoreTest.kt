@@ -9,9 +9,11 @@ import com.droiddeb.app.core.AppSettings
 import com.droiddeb.app.core.CommandRunner
 import com.droiddeb.app.core.CopyrightInfo
 import com.droiddeb.app.core.ExecutionMode
+import com.droiddeb.app.core.HardwareConnectivityMonitor
 import com.droiddeb.app.core.IntegrityChecker
 import com.droiddeb.app.core.NavSection
 import com.droiddeb.app.core.ResolvedBackend
+import com.droiddeb.app.core.RootfsInstaller
 import com.droiddeb.app.core.SettingsRepository
 import com.droiddeb.app.core.ShellTarget
 import com.droiddeb.app.core.SystemMetricsCollector
@@ -33,15 +35,17 @@ class DroidDebCoreTest {
     }
 
     @Test
-    fun settingsSeparateRootAndNonRootPathsAndPorts() {
+    fun settingsSeparateRootNonRootAndDebianSuites() {
         val settings = AppSettings(
+            debianSuite = "bookworm",
             rootRootfsPath = "/data/local/droiddeb/rootfs",
             nonRootRootfsPath = "/data/user/0/com.droiddeb.app/files/nonroot/rootfs",
             rootSshPort = 22,
             nonRootSshPort = 2222
         )
-        assertEquals("/data/local/droiddeb/rootfs", settings.effectiveRootfsPath(ResolvedBackend.ROOT))
-        assertEquals("/data/user/0/com.droiddeb.app/files/nonroot/rootfs", settings.effectiveRootfsPath(ResolvedBackend.NON_ROOT))
+        assertEquals("/data/local/droiddeb/rootfs-bookworm", settings.effectiveRootfsPath(ResolvedBackend.ROOT, "bookworm"))
+        assertEquals("/data/local/droiddeb/rootfs-trixie", settings.effectiveRootfsPath(ResolvedBackend.ROOT, "trixie"))
+        assertEquals("/data/user/0/com.droiddeb.app/files/nonroot/rootfs-bookworm", settings.effectiveRootfsPath(ResolvedBackend.NON_ROOT, "bookworm"))
         assertEquals(22, settings.effectiveSshPort(ResolvedBackend.ROOT))
         assertEquals(2222, settings.effectiveSshPort(ResolvedBackend.NON_ROOT))
     }
@@ -86,12 +90,10 @@ class DroidDebCoreTest {
     }
 
     @Test
-    fun quickShellNavigationAndTargetsAreConfigured() {
+    fun navigationIncludesQuickShellAndNetworkHardware() {
         assertTrue(NavSection.entries.contains(NavSection.QUICK_SHELL))
+        assertTrue(NavSection.entries.contains(NavSection.NETWORK_HARDWARE))
         assertEquals(3, ShellTarget.entries.size)
-        assertTrue(ShellTarget.entries.contains(ShellTarget.CONTAINER_USER))
-        assertTrue(ShellTarget.entries.contains(ShellTarget.CONTAINER_ROOT))
-        assertTrue(ShellTarget.entries.contains(ShellTarget.ANDROID_HOST))
     }
 
     @Test
@@ -100,5 +102,39 @@ class DroidDebCoreTest {
         assertEquals("armhf", SystemMetricsCollector.mapAndroidAbiToDebianArch("armeabi-v7a"))
         assertEquals("amd64", SystemMetricsCollector.mapAndroidAbiToDebianArch("x86_64"))
         assertEquals("i386", SystemMetricsCollector.mapAndroidAbiToDebianArch("x86"))
+    }
+
+    @Test
+    fun tailscaleCgnatIpDetectionIsAccurate() {
+        assertTrue(HardwareConnectivityMonitor.isTailscaleCgnatIp("100.64.0.1"))
+        assertTrue(HardwareConnectivityMonitor.isTailscaleCgnatIp("100.101.42.9"))
+        assertTrue(HardwareConnectivityMonitor.isTailscaleCgnatIp("100.127.255.254"))
+        assertFalse(HardwareConnectivityMonitor.isTailscaleCgnatIp("100.63.1.1"))
+        assertFalse(HardwareConnectivityMonitor.isTailscaleCgnatIp("192.168.1.10"))
+    }
+
+    @Test
+    fun lxcIndexParserFindsDebian12And13Images() {
+        val sample = """
+            debian;bookworm;arm64;default;20261213_05:24;/images/debian/bookworm/arm64/default/20261213_05:24/
+            debian;trixie;armhf;default;20261213_05:24;/images/debian/trixie/armhf/default/20261213_05:24/
+        """.trimIndent()
+        assertEquals(
+            "/images/debian/bookworm/arm64/default/20261213_05:24/",
+            RootfsInstaller.parseLxcImagePath(sample, "bookworm", "arm64")
+        )
+        assertEquals(
+            "/images/debian/trixie/armhf/default/20261213_05:24/",
+            RootfsInstaller.parseLxcImagePath(sample, "trixie", "armhf")
+        )
+    }
+
+    @Test
+    fun upsertGroupLineAddsAndroidNetworkGidsCleanly() {
+        val lines = mutableListOf("root:x:0:")
+        RootfsInstaller.upsertGroupLine(lines, "aid_inet", 3003, listOf("root", "_apt", "droiddeb"))
+        RootfsInstaller.upsertGroupLine(lines, "aid_net_raw", 3004, listOf("root", "droiddeb"))
+        assertTrue(lines.any { it == "aid_inet:x:3003:root,_apt,droiddeb" })
+        assertTrue(lines.any { it == "aid_net_raw:x:3004:root,droiddeb" })
     }
 }

@@ -7,27 +7,41 @@ package com.droiddeb.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.Usb
+import androidx.compose.material.icons.outlined.VpnLock
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droiddeb.app.core.DroidDebUiState
+import com.droiddeb.app.core.NavSection
 import com.droiddeb.app.core.ServiceHealth
 import com.droiddeb.app.ui.components.CopyableCommandBox
 import com.droiddeb.app.ui.components.CrimsonCard
@@ -45,29 +59,56 @@ import java.util.Locale
 fun OverviewScreen(
     state: DroidDebUiState,
     onRefresh: () -> Unit,
+    onNavigate: (NavSection) -> Unit,
     onStartServer: () -> Unit,
     onStopServer: () -> Unit,
-    onToggleWebControl: () -> Unit
+    onToggleWebControl: () -> Unit,
+    onToggleDesktop: () -> Unit,
+    onOpenTailscale: () -> Unit
 ) {
     val tel = state.telemetry
     val net = state.network
+    val hw = state.hardware
     val sshPort = state.settings.effectiveSshPort(state.resolvedBackend)
+    val bestHostIp = hw.tailscaleIp ?: net.localIp
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Device header & active mode card
-        CrimsonCard(
-            title = tel.deviceModel.ifBlank { "Android Multi-ABI Host" },
-            subtitle = "${tel.androidVersion} • ABI: ${tel.primaryAbi} (${tel.debianArch}) • Debian ${state.settings.debianSuite}",
-            trailing = {
-                CrimsonSecondaryButton(
-                    text = "Refresh",
-                    onClick = onRefresh,
-                    icon = Icons.Outlined.Refresh
-                )
-            }
-        ) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 1. Clean Hero Device Console Card (zero text clipping on narrow phones)
+        CrimsonCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tel.deviceModel.ifBlank { "Android Host" },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "${tel.androidVersion} • ${tel.primaryAbi} (${tel.debianArch})",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh dashboard",
+                        tint = DroidDebColors.DebianCrimsonBright
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 StatusBadge(
@@ -76,28 +117,79 @@ fun OverviewScreen(
                     fillColor = DroidDebColors.DebianSoftFill
                 )
                 StatusBadge(
-                    label = state.resolvedBackend.displayName,
+                    label = state.resolvedBackend.cliValue.uppercase(),
                     color = if (state.resolvedBackend.cliValue == "root") DroidDebColors.StatusHealthy else DroidDebColors.StatusWarning
+                )
+                StatusBadge(
+                    label = "Debian ${if (state.settings.debianSuite == "trixie") "13" else "12"}: ${if (state.rootfsStatus.rootfsExists) "READY" else "INSTALL"}",
+                    color = if (state.rootfsStatus.rootfsExists) DroidDebColors.StatusHealthy else DroidDebColors.StatusWarning
                 )
             }
         }
 
-        // System Status Banner
-        StatusBanner(
-            message = state.statusBannerMessage,
-            health = state.statusBannerHealth
-        )
+        // 2. Status Banner (clickable to jump to Debian Installer if rootfs missing)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !state.rootfsStatus.rootfsExists) {
+                    onNavigate(NavSection.CONTAINERS)
+                }
+        ) {
+            StatusBanner(
+                message = state.statusBannerMessage,
+                health = state.statusBannerHealth
+            )
+        }
 
-        // 2x2 Telemetry Grid: CPU Load, Temperature, Memory in use, Storage in use
+        // 3. Hardware & Connectivity Strip (Wi-Fi / Tailscale / USB OTG / Bluetooth)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ConnectivityPill(
+                icon = Icons.Outlined.Wifi,
+                label = "Wi-Fi",
+                active = hw.wifiConnected,
+                sub = if (hw.wifiConnected) "ON" else "OFF",
+                onClick = { onNavigate(NavSection.NETWORK_HARDWARE) },
+                modifier = Modifier.weight(1f)
+            )
+            ConnectivityPill(
+                icon = Icons.Outlined.VpnLock,
+                label = "Tailscale",
+                active = hw.tailscaleConnected,
+                sub = if (hw.tailscaleConnected) "MESH" else "OFF",
+                onClick = { onNavigate(NavSection.NETWORK_HARDWARE) },
+                modifier = Modifier.weight(1f)
+            )
+            ConnectivityPill(
+                icon = Icons.Outlined.Usb,
+                label = "USB/OTG",
+                active = hw.usbDevices.isNotEmpty() || hw.usbTetheringIp != null,
+                sub = "${hw.usbDevices.size} dev",
+                onClick = { onNavigate(NavSection.NETWORK_HARDWARE) },
+                modifier = Modifier.weight(1f)
+            )
+            ConnectivityPill(
+                icon = Icons.Outlined.Bluetooth,
+                label = "BT",
+                active = hw.bluetoothEnabled,
+                sub = if (hw.bluetoothEnabled) "${hw.pairedBluetoothDevices.size}" else "OFF",
+                onClick = { onNavigate(NavSection.NETWORK_HARDWARE) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // 4. 2x2 Telemetry Grid
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val cpuPct = tel.cpuLoadPercent
             TelemetryMetricCard(
                 label = "CPU Load",
                 value = String.format(Locale.US, "%.1f%%", cpuPct),
-                sublabel = "${Runtime.getRuntime().availableProcessors()} cores (${tel.primaryAbi})",
+                sublabel = "${Runtime.getRuntime().availableProcessors()} cores",
                 progress = (cpuPct / 100f).coerceIn(0f, 1f),
                 accentColor = if (cpuPct > 85f) DroidDebColors.StatusError else DroidDebColors.DebianCrimsonBright,
                 modifier = Modifier.weight(1f)
@@ -105,8 +197,8 @@ fun OverviewScreen(
             val temp = tel.temperatureCelsius
             TelemetryMetricCard(
                 label = "Temperature",
-                value = if (temp != null) String.format(Locale.US, "%.1f °C", temp) else "N/A",
-                sublabel = if (temp != null && temp > 45f) "Thermal elevated" else "Thermal nominal",
+                value = if (temp != null) String.format(Locale.US, "%.1f°C", temp) else "N/A",
+                sublabel = if (temp != null && temp > 45f) "Warm" else "Nominal",
                 progress = ((temp ?: 30f) / 80f).coerceIn(0f, 1f),
                 accentColor = when {
                     temp == null -> DroidDebColors.TextMuted
@@ -120,12 +212,12 @@ fun OverviewScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             TelemetryMetricCard(
                 label = "Memory in use",
                 value = "${tel.memoryUsedMb} MB",
-                sublabel = "of ${tel.memoryTotalMb} MB RAM",
+                sublabel = "of ${tel.memoryTotalMb} MB",
                 progress = tel.memoryRatio,
                 accentColor = if (tel.memoryRatio > 0.85f) DroidDebColors.StatusWarning else DroidDebColors.DebianCrimson,
                 modifier = Modifier.weight(1f)
@@ -133,68 +225,56 @@ fun OverviewScreen(
             TelemetryMetricCard(
                 label = "Storage in use",
                 value = String.format(Locale.US, "%.1f GB", tel.storageUsedGb),
-                sublabel = String.format(Locale.US, "of %.1f GB data", tel.storageTotalGb),
+                sublabel = String.format(Locale.US, "of %.1f GB", tel.storageTotalGb),
                 progress = tel.storageRatio,
                 accentColor = if (tel.storageRatio > 0.90f) DroidDebColors.StatusError else DroidDebColors.DebianCrimsonBright,
                 modifier = Modifier.weight(1f)
             )
         }
 
-        // Reach this device Panel
+        // 5. Reach this device Panel (Wi-Fi LAN + Tailscale + USB Tethering)
         CrimsonCard(
             title = "Reach this device",
-            subtitle = "Connect via SSH client or open Laptop Web Control over local Wi-Fi/LAN",
+            subtitle = "Connect over Wi-Fi LAN, Tailscale Mesh VPN, or USB Tethering",
             trailing = {
                 StatusBadge(
-                    label = if (net.isLanReachable) "LAN Online" else "Local Only",
-                    color = if (net.isLanReachable) DroidDebColors.StatusHealthy else DroidDebColors.StatusWarning
+                    label = if (hw.tailscaleConnected) "Tailscale" else if (net.isLanReachable) "LAN" else "Local",
+                    color = if (hw.tailscaleConnected || net.isLanReachable) DroidDebColors.StatusHealthy else DroidDebColors.StatusWarning
                 )
             }
         ) {
-            KeyValueRow(key = "Local IP Address", value = net.localIp, copyable = true)
-            KeyValueRow(key = "Container Hostname", value = net.hostname, copyable = true)
-            KeyValueRow(key = "SSH Port (${state.resolvedBackend.cliValue})", value = sshPort.toString(), copyable = true)
-            KeyValueRow(key = "Web Control Port (Laptop)", value = net.webControlPort.toString(), copyable = true)
+            KeyValueRow(key = "Wi-Fi / LAN IP", value = net.localIp, copyable = true)
+            if (hw.tailscaleIp != null) {
+                KeyValueRow(key = "Tailscale IP", value = hw.tailscaleIp, copyable = true)
+            }
+            if (hw.usbTetheringIp != null) {
+                KeyValueRow(key = "USB Tether IP", value = hw.usbTetheringIp, copyable = true)
+            }
+            KeyValueRow(key = "SSH / Web Ports", value = ":$sshPort  /  :${net.webControlPort}")
+
             Spacer(Modifier.height(10.dp))
             CopyableCommandBox(
-                label = "Quick SSH Command",
-                command = "ssh -p $sshPort ${state.settings.containerUser}@${net.localIp}"
+                label = "SSH Command (${if (hw.tailscaleIp != null) "Tailscale" else "LAN"})",
+                command = "ssh -p $sshPort ${state.settings.containerUser}@$bestHostIp"
             )
             Spacer(Modifier.height(8.dp))
             CopyableCommandBox(
                 label = "Laptop Web Control URL",
-                command = "http://${net.localIp}:${net.webControlPort}"
+                command = "http://$bestHostIp:${net.webControlPort}"
             )
         }
 
-        // Services List Card
+        // 6. Services List with Direct Per-Service Controls
         CrimsonCard(
             title = "Services",
-            subtitle = "Managed container daemons, ForegroundService & local Android X11",
-            trailing = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.foregroundServiceRunning) {
-                        CrimsonSecondaryButton(
-                            text = "Stop SSH",
-                            onClick = onStopServer,
-                            icon = Icons.Outlined.Stop
-                        )
-                    } else {
-                        CrimsonPrimaryButton(
-                            text = "Start SSH",
-                            onClick = onStartServer,
-                            icon = Icons.Outlined.PlayArrow
-                        )
-                    }
-                }
-            }
+            subtitle = "Tap actions directly to start or stop container daemons"
         ) {
             state.services.forEachIndexed { index, svc ->
-                val (badgeLabel, badgeColor) = when (svc.health) {
-                    ServiceHealth.RUNNING -> "RUNNING" to DroidDebColors.StatusHealthy
-                    ServiceHealth.WARNING -> "STANDBY" to DroidDebColors.StatusWarning
-                    ServiceHealth.ERROR -> "ERROR" to DroidDebColors.StatusError
-                    ServiceHealth.STOPPED -> "STOPPED" to DroidDebColors.StatusError
+                val isRunning = svc.health == ServiceHealth.RUNNING
+                val dotColor = when (svc.health) {
+                    ServiceHealth.RUNNING -> DroidDebColors.StatusHealthy
+                    ServiceHealth.WARNING -> DroidDebColors.StatusWarning
+                    ServiceHealth.ERROR, ServiceHealth.STOPPED -> DroidDebColors.StatusError
                 }
 
                 Row(
@@ -207,45 +287,114 @@ fun OverviewScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = svc.name, style = MaterialTheme.typography.titleSmall)
-                        Text(text = svc.description, style = MaterialTheme.typography.bodySmall)
-                        if (svc.detail.isNotBlank()) {
-                            Spacer(Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = svc.detail,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = DroidDebColors.DebianCrimsonBright
+                                text = svc.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = svc.detail.ifBlank { svc.description },
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    StatusBadge(label = badgeLabel, color = badgeColor)
+
+                    Spacer(Modifier.width(8.dp))
+                    when (svc.id) {
+                        "sshd" -> {
+                            if (state.foregroundServiceRunning) {
+                                CrimsonSecondaryButton(text = "Stop", onClick = onStopServer)
+                            } else {
+                                CrimsonPrimaryButton(text = "Start", onClick = onStartServer)
+                            }
+                        }
+                        "web" -> {
+                            if (isRunning) {
+                                CrimsonSecondaryButton(text = "Stop", onClick = onToggleWebControl)
+                            } else {
+                                CrimsonPrimaryButton(text = "Start", onClick = onToggleWebControl)
+                            }
+                        }
+                        "gui" -> {
+                            if (isRunning) {
+                                CrimsonSecondaryButton(text = "Stop", onClick = onToggleDesktop)
+                            } else {
+                                CrimsonSecondaryButton(text = "Start", onClick = onToggleDesktop)
+                            }
+                        }
+                        "tailscale" -> {
+                            CrimsonSecondaryButton(
+                                text = if (isRunning) "Open" else "Connect",
+                                onClick = onOpenTailscale
+                            )
+                        }
+                    }
                 }
 
                 if (index < state.services.lastIndex) {
                     Spacer(Modifier.height(8.dp))
                 }
             }
-
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider(color = DroidDebColors.BorderSubtle)
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Laptop Web Control HTTP Server",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                CrimsonSecondaryButton(
-                    text = if (state.webControlRunning) "Stop Web :${net.webControlPort}" else "Start Web :${net.webControlPort}",
-                    onClick = onToggleWebControl
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun ConnectivityPill(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    sub: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent: Color = if (active) DroidDebColors.StatusHealthy else DroidDebColors.TextMuted
+    val bg: Color = if (active) DroidDebColors.StatusHealthyFill else DroidDebColors.SurfaceCard
+    val border: Color = if (active) DroidDebColors.StatusHealthy.copy(alpha = 0.45f) else DroidDebColors.BorderSubtle
+
+    Column(
+        modifier = modifier
+            .clip(DroidDebShapes.Control)
+            .background(bg)
+            .border(1.dp, border, DroidDebShapes.Control)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = accent,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = DroidDebColors.TextPrimary,
+            maxLines = 1
+        )
+        Text(
+            text = sub,
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            maxLines = 1
+        )
     }
 }

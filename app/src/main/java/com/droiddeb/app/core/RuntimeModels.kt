@@ -6,9 +6,10 @@
 package com.droiddeb.app.core
 
 enum class NavSection(val title: String, val shortLabel: String) {
-    OVERVIEW("Overview", "Overview"),
-    CONTAINERS("Containers & Rootfs", "Rootfs"),
+    OVERVIEW("Overview", "Home"),
+    CONTAINERS("Containers & Rootfs", "Debian"),
     MOBILE_SERVER("Mobile Server", "Server"),
+    NETWORK_HARDWARE("Network, Tailscale & USB", "Net/USB"),
     DESKTOP_CODING("Desktop & Coding", "Desktop"),
     QUICK_SHELL("Quick Shell", "Shell"),
     WEB_CONTROL("Web Control", "Web"),
@@ -93,10 +94,19 @@ data class SystemTelemetry(
 
 data class NetworkReachInfo(
     val localIp: String = "127.0.0.1",
+    val tailscaleIp: String? = null,
+    val usbTetheringIp: String? = null,
     val hostname: String = "droiddeb",
     val sshPort: Int = 2222,
     val webControlPort: Int = 8800,
     val isLanReachable: Boolean = false
+)
+
+data class RootfsInstallProgress(
+    val inProgress: Boolean = false,
+    val stage: String = "",
+    val progress: Float = 0f,
+    val detail: String = ""
 )
 
 data class RootfsCompatStatus(
@@ -167,8 +177,11 @@ data class AppSettings(
     fun effectiveSshPort(backend: ResolvedBackend): Int =
         if (backend == ResolvedBackend.ROOT) rootSshPort else nonRootSshPort
 
-    fun effectiveRootfsPath(backend: ResolvedBackend): String =
-        if (backend == ResolvedBackend.ROOT) rootRootfsPath else nonRootRootfsPath
+    fun effectiveRootfsPath(backend: ResolvedBackend, suite: String = debianSuite): String {
+        val base = if (backend == ResolvedBackend.ROOT) rootRootfsPath else nonRootRootfsPath
+        val cleanBase = base.trimEnd('/')
+        return if (cleanBase.endsWith("-$suite")) cleanBase else "$cleanBase-$suite"
+    }
 }
 
 data class DroidDebUiState(
@@ -180,7 +193,11 @@ data class DroidDebUiState(
     val resolvedBackend: ResolvedBackend = ResolvedBackend.NON_ROOT,
     val telemetry: SystemTelemetry = SystemTelemetry(),
     val network: NetworkReachInfo = NetworkReachInfo(),
+    val hardware: HardwareConnectivityState = HardwareConnectivityState(),
     val rootfsStatus: RootfsCompatStatus = RootfsCompatStatus(),
+    val bookwormInstalled: Boolean = false,
+    val trixieInstalled: Boolean = false,
+    val installProgress: RootfsInstallProgress = RootfsInstallProgress(),
     val foregroundServiceRunning: Boolean = false,
     val sshdRunning: Boolean = false,
     val sshdPid: Int? = null,
