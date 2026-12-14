@@ -102,7 +102,7 @@ class DroidDebCoreTest {
         val defaults = AppSettings()
         assertFalse(defaults.desktopUseTermuxX11)
         assertEquals("droiddeb", defaults.sshPassword)
-        assertEquals("droiddeb", SettingsRepository.DEFAULT_DASHBOARD_PASSWORD)
+        assertEquals("droiddeb", SettingsRepository.DEFAULT_WEB_PASSWORD)
     }
 
     @Test
