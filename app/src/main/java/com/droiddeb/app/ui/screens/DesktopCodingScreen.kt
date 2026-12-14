@@ -71,7 +71,7 @@ fun DesktopCodingScreen(
         // 1. Desktop Session Card
         CrimsonCard(
             title = "Desktop Environment",
-            subtitle = "Auto-installs required packages on first launch (Root & Non-Root)",
+            subtitle = "Non-Root (PRoot) & Root ready · Active: ${state.resolvedBackend.displayName}",
             trailing = {
                 StatusBadge(
                     label = if (state.desktopGuiRunning) "RUNNING" else "STOPPED",

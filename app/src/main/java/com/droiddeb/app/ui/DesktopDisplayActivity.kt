@@ -215,7 +215,7 @@ class DesktopDisplayActivity : ComponentActivity() {
         const val EXTRA_DE_NAME = "extra_de_name"
         const val EXTRA_DISPLAY_URL = "extra_display_url"
         const val LOCAL_LOOPBACK_DISPLAY_URL =
-            "http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote&reconnect=1&reconnect_delay=1000"
+            "http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote&reconnect=1&reconnect_delay=1000&show_dot=true"
 
         fun launch(context: Context, deLabel: String) {
             val intent = Intent(context, DesktopDisplayActivity::class.java).apply {

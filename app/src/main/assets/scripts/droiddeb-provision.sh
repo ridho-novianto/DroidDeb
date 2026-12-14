@@ -56,9 +56,19 @@ APT_UPDATED=0
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+ensure_policy_rc_d() {
+    # Prevent Debian dpkg/apt postinst scripts from attempting to start systemd daemons in PRoot/chroot
+    if [[ ! -x /usr/sbin/policy-rc.d ]]; then
+        printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+        chmod 0755 /usr/sbin/policy-rc.d 2>/dev/null || true
+    fi
+}
+
 apt_update_once() {
+    ensure_policy_rc_d
     if [[ "$APT_UPDATED" -eq 0 ]]; then
         log "Updating APT index..."
+        dpkg --configure -a >/dev/null 2>&1 || true
         apt-get update -y || true
         APT_UPDATED=1
     fi
@@ -74,7 +84,15 @@ apt_install() {
     [[ ${#missing[@]} -eq 0 ]] && return 0
     apt_update_once
     log "Installing: ${missing[*]}"
-    apt-get install -y --no-install-recommends "${missing[@]}"
+    apt-get install -y --no-install-recommends \
+        -o Dpkg::Options::="--force-confdef" \
+        -o Dpkg::Options::="--force-confold" \
+        "${missing[@]}" || {
+            dpkg --configure -a >/dev/null 2>&1 || true
+            apt-get -f install -y --no-install-recommends \
+                -o Dpkg::Options::="--force-confdef" \
+                -o Dpkg::Options::="--force-confold" "${missing[@]}"
+        }
 }
 
 ensure_machine_id() {
@@ -92,13 +110,23 @@ ensure_machine_id() {
 }
 
 repair_base_permissions() {
-    chmod 0755 / 2>/dev/null || true
-    find /bin /sbin /usr /lib /etc /var /opt /home -type d -exec chmod 0755 {} + 2>/dev/null || true
+    ensure_policy_rc_d
     for d in /tmp /var/tmp /dev/shm /tmp/.X11-unix; do
         mkdir -p "$d" 2>/dev/null || true
         chmod 1777 "$d" 2>/dev/null || true
     done
-    install -d -m 0755 /run/sshd /etc/droiddeb /etc/sudoers.d /etc/ssh/sshd_config.d 2>/dev/null || true
+    install -d -m 0755 /run/sshd /run/dbus /etc/droiddeb /etc/sudoers.d /etc/ssh/sshd_config.d 2>/dev/null || true
+    rm -f /etc/nologin 2>/dev/null || true
+    ensure_machine_id
+
+    # In Non-Root PRoot every file already runs under the app UID; skip slow 50k-file ptrace chmod scans!
+    if [[ "${DROIDDEB_BACKEND:-}" == "nonroot" ]]; then
+        chmod 0755 /usr/local/bin/* 2>/dev/null || true
+        return 0
+    fi
+
+    chmod 0755 / 2>/dev/null || true
+    find /bin /sbin /usr /lib /etc /var /opt /home -type d -exec chmod 0755 {} + 2>/dev/null || true
 
     local f
     for f in /usr/bin/sudo /usr/bin/passwd /usr/bin/chsh /usr/bin/chfn \
@@ -131,8 +159,6 @@ repair_base_permissions() {
     [[ -e /etc/sudoers ]] && chmod 0440 /etc/sudoers 2>/dev/null || true
     for f in /etc/sudoers.d/*; do [[ -e "$f" ]] && chmod 0440 "$f" 2>/dev/null || true; done
     chmod 0700 /root 2>/dev/null || true
-    rm -f /etc/nologin 2>/dev/null || true
-    ensure_machine_id
 }
 
 ensure_groups() {
@@ -282,17 +308,20 @@ ensure_vscode() {
 #!/usr/bin/env bash
 # Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
 set -euo pipefail
-export DISPLAY="${DISPLAY:-:1}"
+if [[ -z "${DISPLAY:-}" ]] && [[ -s /tmp/droiddeb-active-display ]]; then
+    DISPLAY="$(cat /tmp/droiddeb-active-display)"
+fi
+export DISPLAY="${DISPLAY:-127.0.0.1:1}"
 export PULSE_SERVER="${PULSE_SERVER:-127.0.0.1:4713}"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-$(id -u)}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-${USER:-$(id -u)}}"
 export NO_AT_BRIDGE=1
 export LIBGL_ALWAYS_SOFTWARE=1
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-EXTRA_FLAGS=(--no-sandbox --disable-gpu-sandbox)
-if ! df -T /dev/shm 2>/dev/null | grep -qi tmpfs; then
+EXTRA_FLAGS=(--no-sandbox --disable-gpu-sandbox --disable-gpu)
+if [[ "${DROIDDEB_BACKEND:-}" == "nonroot" ]] || ! df -T /dev/shm 2>/dev/null | grep -qi tmpfs; then
     EXTRA_FLAGS+=(--disable-dev-shm-usage)
 fi
-[[ "$(id -u)" -eq 0 ]] && EXTRA_FLAGS+=(--user-data-dir=/root/.vscode-root)
+[[ "$(id -u)" -eq 0 ]] && EXTRA_FLAGS+=(--user-data-dir="${HOME:-/root}/.vscode-root")
 exec /usr/bin/code "${EXTRA_FLAGS[@]}" "$@"
 EOF
     chmod 0755 /usr/local/bin/code-droiddeb
@@ -301,12 +330,13 @@ EOF
 }
 
 write_desktop_user_configs() {
-    local home_dir="/home/$DEV_USER"
-    mkdir -p "$home_dir/.config/xfce4/xfconf/xfce-perchannel-xml" "$home_dir/.config/lxqt" \
-        "$home_dir/.cache" "$home_dir/.local/share" 2>/dev/null || true
+    local home_dir
+    for home_dir in "/home/$DEV_USER" "/root"; do
+        mkdir -p "$home_dir/.config/xfce4/xfconf/xfce-perchannel-xml" "$home_dir/.config/lxqt" \
+            "$home_dir/.cache" "$home_dir/.local/share" 2>/dev/null || true
 
-    # Disable XFWM4 hardware compositing so XFCE4 never black-screens/freezes on software X11
-    cat > "$home_dir/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" <<'EOF'
+        # Disable XFWM4 hardware compositing so XFCE4 never black-screens/freezes on software X11
+        cat > "$home_dir/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfwm4" version="1.0">
   <property name="general" type="empty">
@@ -316,31 +346,42 @@ write_desktop_user_configs() {
 </channel>
 EOF
 
-    # Pre-configure LXQt window manager to Openbox so LXQt boots cleanly without modal prompt
-    cat > "$home_dir/.config/lxqt/session.conf" <<'EOF'
+        # Pre-configure LXQt window manager to Openbox so LXQt boots cleanly without modal prompt
+        cat > "$home_dir/.config/lxqt/session.conf" <<'EOF'
 [General]
 window_manager=openbox
 EOF
+    done
 
-    chown -R "$DEV_USER:$DEV_USER" "$home_dir" 2>/dev/null || true
+    if [[ "${DROIDDEB_BACKEND:-}" != "nonroot" ]]; then
+        chown -R "$DEV_USER:$DEV_USER" "/home/$DEV_USER" 2>/dev/null || true
+    fi
 }
 
 write_gui_helper() {
     cat > /usr/local/bin/droiddeb-start-gui <<'EOF'
 #!/usr/bin/env bash
 # Copyright (c) 2026 Muhammad Slamet Ridho Novianto. All Rights Reserved.
-# DroidDeb Crash-Proof Desktop Session Launcher (XFCE4 / LXQt)
+# DroidDeb Non-Root-First & Root Desktop Session Launcher (XFCE4 / LXQt)
 # Modes:
-#   builtin   Runs local loopback Xtigervnc (:1, 127.0.0.1:5901) + websockify (127.0.0.1:6080)
-#             for DroidDeb's native fullscreen DesktopDisplayActivity (works Root & Non-Root!)
-#   x11       Connects directly to Termux:X11 Unix Domain Socket (/tmp/.X11-unix/X0)
+#   builtin   Runs local loopback Xtigervnc (:1, 127.0.0.1:5901 + TCP X11 127.0.0.1:6001)
+#             + websockify (127.0.0.1:6080) for DroidDeb's fullscreen DesktopDisplayActivity.
+#             Works identically in Non-Root (PRoot) and Root modes!
+#   x11       Connects directly to Termux:X11 Unix Domain Socket (/tmp/.X11-unix/X0).
 set -u
 
 DE="${1:-xfce4}"
 MODE="${2:-builtin}"
 
+unset DBUS_SESSION_BUS_ADDRESS SESSION_MANAGER
+
+export USER="${USER:-$(id -un 2>/dev/null || echo droiddeb)}"
+export LOGNAME="${LOGNAME:-$USER}"
+export HOME="${HOME:-/home/$USER}"
+export TMPDIR="${TMPDIR:-/tmp}"
 export PULSE_SERVER="${PULSE_SERVER:-127.0.0.1:4713}"
-XDG_RUNTIME_DIR="/tmp/runtime-$(id -u)"
+
+XDG_RUNTIME_DIR="/tmp/runtime-${USER}"
 mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
 chmod 0700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 export XDG_RUNTIME_DIR
@@ -350,17 +391,41 @@ export XDG_CURRENT_DESKTOP="$([[ "$DE" == "lxqt" ]] && echo LXQt || echo XFCE)"
 export XDG_SESSION_DESKTOP="$DE"
 export DESKTOP_SESSION="$DE"
 export GDK_BACKEND=x11
+export GDK_GL=disable
+export GTK_CSD=0
 export QT_QPA_PLATFORM=xcb
 export QT_X11_NO_MITSHM=1
 export NO_AT_BRIDGE=1
 export LIBGL_ALWAYS_SOFTWARE=1
 export GALLIUM_DRIVER=llvmpipe
+export MOZ_FAKE_NO_SANDBOX=1
 export LANG="${LANG:-C.UTF-8}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export XDG_DATA_DIRS="/usr/local/share:/usr/share"
-mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" 2>/dev/null || true
+
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml" "$XDG_CONFIG_HOME/lxqt" \
+    "$XDG_CACHE_HOME" "$XDG_DATA_HOME" 2>/dev/null || true
+
+# Guarantee crash-proof software configs exist in the active HOME (both Non-Root PRoot & Root)
+if [[ ! -s "$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" ]]; then
+    cat > "$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" <<'XFCECFG'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="use_compositing" type="bool" value="false"/>
+    <property name="vblank_mode" type="string" value="off"/>
+  </property>
+</channel>
+XFCECFG
+fi
+if [[ ! -s "$XDG_CONFIG_HOME/lxqt/session.conf" ]]; then
+    printf '[General]\nwindow_manager=openbox\n' > "$XDG_CONFIG_HOME/lxqt/session.conf"
+fi
+
+# Remove stale ICE/Xauthority lock files that can block session startup in PRoot
+rm -f "$HOME/.ICEauthority-c" "$HOME/.ICEauthority-l" "$HOME/.Xauthority-c" "$HOME/.Xauthority-l" 2>/dev/null || true
 
 if [[ "$DE" == "lxqt" ]]; then
     START_BIN="startlxqt"
@@ -373,11 +438,16 @@ if ! command -v "$START_BIN" >/dev/null 2>&1; then
     exit 127
 fi
 
+tcp_port_open() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") >/dev/null 2>&1
+}
+
 VNC_PID=""
 NOVNC_PID=""
 cleanup() {
     [[ -n "$NOVNC_PID" ]] && kill "$NOVNC_PID" 2>/dev/null || true
     [[ -n "$VNC_PID" ]] && kill "$VNC_PID" 2>/dev/null || true
+    rm -f /tmp/droiddeb-active-display /tmp/.X1-lock /tmp/.X11-unix/X1 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
@@ -390,6 +460,7 @@ if [[ "$MODE" == "x11" ]]; then
         exit 2
     fi
     export DISPLAY="$REQ_DISPLAY"
+    printf '%s\n' "$DISPLAY" > /tmp/droiddeb-active-display
     echo "[droiddeb-gui] Launching $DE on Termux:X11 DISPLAY=$DISPLAY"
 else
     if ! command -v Xtigervnc >/dev/null 2>&1; then
@@ -401,30 +472,48 @@ else
     pkill -f 'Xtigervnc :1' 2>/dev/null || true
     pkill -f 'websockify.*6080' 2>/dev/null || true
     rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 2>/dev/null || true
-    mkdir -p /tmp/.X11-unix 2>/dev/null || true
-    chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+    mkdir -p /tmp/.X11-unix /dev/shm 2>/dev/null || true
+    chmod 1777 /tmp /tmp/.X11-unix /dev/shm 2>/dev/null || true
 
-    # Note: TigerVNC Xtigervnc uses boolean '-localhost' (NOT '-localhost yes')!
+    # Launch Xtigervnc with loopback TCP X11 (-localhost -listen tcp) so Non-Root PRoot
+    # never suffers from Android Unix/abstract socket translation failures.
     Xtigervnc :1 \
         -localhost \
+        -listen tcp \
         -rfbport 5901 \
         -geometry 1280x720 \
         -depth 24 \
         -SecurityTypes None \
         -AlwaysShared \
         -AcceptSetDesktopSize=1 \
+        -pn \
         >/tmp/droiddeb-xvnc.log 2>&1 &
     VNC_PID=$!
 
-    # Wait up to 8s for X1 socket / VNC server to be ready
+    sleep 0.6
+    if ! kill -0 "$VNC_PID" 2>/dev/null; then
+        # Fallback if an older Xtigervnc build rejects -listen tcp
+        Xtigervnc :1 \
+            -localhost \
+            -rfbport 5901 \
+            -geometry 1280x720 \
+            -depth 24 \
+            -SecurityTypes None \
+            -AlwaysShared \
+            -AcceptSetDesktopSize=1 \
+            >/tmp/droiddeb-xvnc.log 2>&1 &
+        VNC_PID=$!
+    fi
+
+    # Wait up to 20s for Xtigervnc to open VNC :5901 or X1 socket (PRoot needs extra headroom)
     READY=0
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    for _ in $(seq 1 40); do
         if ! kill -0 "$VNC_PID" 2>/dev/null; then
             echo "[droiddeb-gui] ERROR: Xtigervnc exited early:" >&2
             cat /tmp/droiddeb-xvnc.log >&2 || true
             exit 3
         fi
-        if [[ -S /tmp/.X11-unix/X1 ]]; then
+        if tcp_port_open 5901 || [[ -S /tmp/.X11-unix/X1 ]]; then
             READY=1
             break
         fi
@@ -436,26 +525,59 @@ else
         exit 3
     fi
 
-    export DISPLAY=":1"
-    echo "[droiddeb-gui] Xtigervnc active on DISPLAY=:1 (127.0.0.1:5901)"
+    # Choose the most reliable DISPLAY: Non-Root PRoot prefers TCP loopback 127.0.0.1:1 (:6001)
+    if [[ "${DROIDDEB_BACKEND:-}" == "nonroot" ]] && tcp_port_open 6001; then
+        export DISPLAY="127.0.0.1:1"
+    elif [[ -S /tmp/.X11-unix/X1 ]]; then
+        export DISPLAY=":1"
+    elif tcp_port_open 6001; then
+        export DISPLAY="127.0.0.1:1"
+    else
+        export DISPLAY=":1"
+    fi
+    printf '%s\n' "$DISPLAY" > /tmp/droiddeb-active-display
+    echo "[droiddeb-gui] Xtigervnc active on DISPLAY=$DISPLAY (VNC 127.0.0.1:5901, backend=${DROIDDEB_BACKEND:-auto})"
 
-    if command -v websockify >/dev/null 2>&1 && [[ -d /usr/share/novnc ]]; then
+    # Start local noVNC bridge for DroidDeb's native DesktopDisplayActivity (127.0.0.1:6080)
+    if [[ ! -d /usr/share/novnc ]]; then
+        echo "[droiddeb-gui] ERROR: /usr/share/novnc missing" >&2
+        exit 4
+    fi
+    if command -v websockify >/dev/null 2>&1; then
         websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901 >/tmp/droiddeb-novnc.log 2>&1 &
         NOVNC_PID=$!
-        sleep 0.5
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -m websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901 >/tmp/droiddeb-novnc.log 2>&1 &
+        NOVNC_PID=$!
+    else
+        echo "[droiddeb-gui] ERROR: websockify not installed" >&2
+        exit 4
+    fi
+
+    # Wait up to 15s for websockify to bind 127.0.0.1:6080
+    WS_READY=0
+    for _ in $(seq 1 30); do
         if ! kill -0 "$NOVNC_PID" 2>/dev/null; then
             echo "[droiddeb-gui] ERROR: websockify exited early:" >&2
             cat /tmp/droiddeb-novnc.log >&2 || true
             exit 4
         fi
-        echo "[droiddeb-gui] Local Android display bridge ready on 127.0.0.1:6080"
-    else
-        echo "[droiddeb-gui] ERROR: websockify or /usr/share/novnc missing" >&2
+        if tcp_port_open 6080; then
+            WS_READY=1
+            break
+        fi
+        sleep 0.5
+    done
+    if [[ "$WS_READY" -ne 1 ]]; then
+        echo "[droiddeb-gui] ERROR: websockify :6080 timed out:" >&2
+        cat /tmp/droiddeb-novnc.log >&2 || true
         exit 4
     fi
+    echo "[droiddeb-gui] Built-in phone display bridge ready on 127.0.0.1:6080"
 fi
 
 # Start desktop session cleanly with D-Bus
+echo "[droiddeb-gui] Starting $START_BIN on DISPLAY=$DISPLAY..."
 if command -v dbus-run-session >/dev/null 2>&1; then
     dbus-run-session -- "$START_BIN"
 elif command -v dbus-launch >/dev/null 2>&1; then

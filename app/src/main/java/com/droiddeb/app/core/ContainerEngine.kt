@@ -7,6 +7,8 @@ package com.droiddeb.app.core
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.system.Os
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -350,6 +352,14 @@ class ContainerEngine(
                     )
                 )
             }
+            cmd.addAll(
+                listOf(
+                    "-e", "DROIDDEB_BACKEND=root",
+                    "-e", "USER=$user",
+                    "-e", "LOGNAME=$user",
+                    "-e", "TMPDIR=/tmp"
+                )
+            )
             if (user != "root") {
                 cmd.addAll(listOf("-u", "1000:1000", "-w", "/home/$user"))
             } else {
@@ -359,18 +369,34 @@ class ContainerEngine(
             return Result.success(cmd)
         } else {
             val proot = detectProotPath()
-                ?: return Result.failure(IllegalStateException("PRoot binary not found. Install Termux proot or switch to Root mode."))
+                ?: return Result.failure(IllegalStateException("PRoot binary not found. Switch to Root mode or reinstall DroidDeb APK."))
             val containerHome = if (user == "root") "/root" else "/home/$user"
+
+            // Ensure critical Non-Root mount points & home directory exist before invoking PRoot
+            val rootfsDir = File(rootfs)
+            val rootfsTmp = File(rootfsDir, "tmp").apply { mkdirs() }
+            runCatching { Os.chmod(rootfsTmp.absolutePath, 0b111_111_111) }
+            File(rootfsDir, "dev/shm").mkdirs()
+            File(rootfsDir, "run").mkdirs()
+            File(rootfsDir, containerHome.removePrefix("/")).mkdirs()
+
             val cmd = mutableListOf(
                 proot,
                 "--link2symlink",
+                "--kill-on-exit",
+                "--sysvipc",
                 "-0",
                 "-r", rootfs,
                 "-b", "/dev",
+                "-b", "${rootfsTmp.absolutePath}:/dev/shm",
                 "-b", "/proc",
                 "-b", "/sys",
                 "-w", containerHome
             )
+            // Bind safe fallback /proc files on Android 10+ Non-Root where SELinux blocks /proc/stat & /proc/loadavg
+            for ((fakePath, targetProc) in prepareProotFakeProcBinds()) {
+                cmd.addAll(listOf("-b", "$fakePath:$targetProc"))
+            }
             if (x11Dir != null) cmd.addAll(listOf("-b", "$x11Dir:/tmp/.X11-unix"))
             if (scriptsDir.isDirectory) cmd.addAll(listOf("-b", "${scriptsDir.absolutePath}:/opt/droiddeb"))
             if (File("/sdcard").isDirectory) cmd.addAll(listOf("-b", "/sdcard:/mnt/sdcard"))
@@ -379,10 +405,14 @@ class ContainerEngine(
                 listOf(
                     "/usr/bin/env", "-i",
                     "HOME=$containerHome",
+                    "USER=$user",
+                    "LOGNAME=$user",
+                    "TMPDIR=/tmp",
                     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                     "TERM=xterm-256color",
                     "LANG=C.UTF-8",
-                    "DROIDDEB_BACKEND=nonroot"
+                    "DROIDDEB_BACKEND=nonroot",
+                    "MOZ_FAKE_NO_SANDBOX=1"
                 )
             )
             if (!displayVal.isNullOrBlank()) {
@@ -394,11 +424,49 @@ class ContainerEngine(
                     )
                 )
             }
-            // The native launcher already applies -u <uid:gid> inside the chroot,
-            // so run directly instead of nesting `su` (avoids password prompts).
             cmd.addAll(listOf("/bin/sh", "-c", innerCommand))
             return Result.success(cmd)
         }
+    }
+
+    private fun prepareProotFakeProcBinds(): List<Pair<String, String>> {
+        val dir = File(context.filesDir, "proot-fakeproc").apply { mkdirs() }
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val cpuLines = buildString {
+            append("cpu  1000 0 1000 100000 0 0 0 0 0 0\n")
+            for (i in 0 until cores) {
+                append("cpu$i 100 0 100 10000 0 0 0 0 0 0\n")
+            }
+            append("intr 0\nctxt 1000\nbtime 1700000000\nprocesses 100\nprocs_running 1\nprocs_blocked 0\n")
+        }
+        val candidates = listOf(
+            Triple("/proc/stat", "stat", cpuLines),
+            Triple("/proc/loadavg", "loadavg", "0.15 0.12 0.10 1/120 100\n"),
+            Triple("/proc/uptime", "uptime", "3600.00 3500.00\n"),
+            Triple("/proc/vmstat", "vmstat", "nr_free_pages 50000\npgfault 1000\n"),
+            Triple(
+                "/proc/version",
+                "version",
+                "Linux version 6.1.0-droiddeb (gcc) #1 SMP PREEMPT Android ${Build.VERSION.RELEASE}\n"
+            )
+        )
+        val binds = mutableListOf<Pair<String, String>>()
+        for ((procPath, fileName, fallbackContent) in candidates) {
+            val readable = runCatching {
+                val f = File(procPath)
+                f.canRead() && f.readText().isNotBlank()
+            }.getOrDefault(false)
+            if (!readable) {
+                val fakeFile = File(dir, fileName)
+                if (!fakeFile.exists() || fakeFile.length() == 0L) {
+                    runCatching { fakeFile.writeText(fallbackContent) }
+                }
+                if (fakeFile.isFile) {
+                    binds.add(fakeFile.absolutePath to procPath)
+                }
+            }
+        }
+        return binds
     }
 
     private fun stateDirFor(backend: ResolvedBackend): String =
@@ -640,7 +708,11 @@ class ContainerEngine(
         val logFile = "$stateDir/gui-${de.cliValue}.log"
         val user = settings.containerUser
         val guiMode = if (useTermuxX11) "x11" else "builtin"
-        val displayVal = if (useTermuxX11) settings.x11Display else ":1"
+        val displayVal = when {
+            useTermuxX11 -> settings.x11Display
+            backend == ResolvedBackend.NON_ROOT -> "127.0.0.1:1"
+            else -> ":1"
+        }
         val inner = "export DISPLAY=$displayVal PULSE_SERVER=${settings.pulseServer} " +
             "XDG_RUNTIME_DIR=/tmp/runtime-$user; " +
             "exec /usr/local/bin/droiddeb-start-gui ${de.cliValue} $guiMode"
@@ -662,7 +734,7 @@ class ContainerEngine(
             "nohup $escapedCmd </dev/null >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
             "echo \$! > ${CommandRunner.shellEscape(pidFile)}"
 
-        logStore.info("DesktopGUI", "Launching ${de.label} ($guiMode mode)...")
+        logStore.info("DesktopGUI", "Launching ${de.label} ($guiMode · ${backend.cliValue})...")
         val res = commandRunner.run(
             command = listOf("sh", "-c", launchScript),
             env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
@@ -671,17 +743,21 @@ class ContainerEngine(
             logTag = "DesktopGUI"
         )
 
-        // Wait for display bridge (:6080 in builtin mode) or process liveness (x11 mode)
+        // Wait for display bridge (:6080 in builtin mode; PRoot needs extra seconds for Python websockify)
+        val maxWaitSec = if (backend == ResolvedBackend.NON_ROOT) 35 else 20
         var ready = false
-        for (attempt in 0 until 12) {
+        for (attempt in 0 until maxWaitSec) {
             if (!useTermuxX11) {
                 if (isLocalPortOpen(6080)) {
                     ready = true
                     break
                 }
+                if (attempt >= 2 && queryDesktopGuiPid(backend, settings, de) == null) {
+                    break
+                }
             } else {
-                if (attempt >= 2 && queryDesktopGuiPid(backend, settings, de) != null) {
-                    ready = true
+                if (attempt >= 2) {
+                    ready = queryDesktopGuiPid(backend, settings, de) != null
                     break
                 }
             }
@@ -689,7 +765,7 @@ class ContainerEngine(
         }
 
         val pid = queryDesktopGuiPid(backend, settings, de)
-        val tail = readLogTail(backend, logFile, 12)
+        val tail = readLogTail(backend, logFile, 16)
         if (pid == null || (!useTermuxX11 && !ready)) {
             logStore.error("DesktopGUI", "${de.label} failed to become ready — $tail")
             return CommandResult(
@@ -698,7 +774,7 @@ class ContainerEngine(
                 "Desktop ${de.cliValue} failed: $tail".trim()
             ) to null
         }
-        logStore.info("DesktopGUI", "${de.label} READY (PID $pid, mode=$guiMode)")
+        logStore.info("DesktopGUI", "${de.label} READY (PID $pid, mode=$guiMode, backend=${backend.cliValue})")
         return res to pid
     }
 
@@ -709,15 +785,21 @@ class ContainerEngine(
     ): CommandResult {
         val pidFile = "${stateDirFor(backend)}/gui-${de.cliValue}.pid"
         val escPid = CommandRunner.shellEscape(pidFile)
-        return commandRunner.run(
+        val res = commandRunner.run(
             command = listOf(
                 "sh", "-c",
-                "if [ -f $escPid ]; then P=\$(cat $escPid 2>/dev/null); kill -TERM -\$P \$P 2>/dev/null || kill \$P 2>/dev/null || true; rm -f $escPid; fi; " +
+                "if [ -f $escPid ]; then P=\$(cat $escPid 2>/dev/null); kill -TERM -\$P \$P 2>/dev/null || kill \$P 2>/dev/null || true; sleep 1; kill -9 \$P 2>/dev/null || true; rm -f $escPid; fi; " +
                     "pkill -f 'Xtigervnc :1' 2>/dev/null || true; pkill -f 'websockify.*6080' 2>/dev/null || true"
             ),
             asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 10L
+            timeoutSeconds = 12L
         )
+        if (backend == ResolvedBackend.NON_ROOT) {
+            val rootfs = settings.effectiveRootfsPath(backend, settings.debianSuite)
+            runCatching { File(rootfs, "tmp/.X1-lock").delete() }
+            runCatching { File(rootfs, "tmp/.X11-unix/X1").delete() }
+        }
+        return res
     }
 
     suspend fun queryDesktopGuiPid(
@@ -738,17 +820,31 @@ class ContainerEngine(
     suspend fun launchVsCodeOnAndroidX11(backend: ResolvedBackend, settings: AppSettings): CommandResult {
         val checkArgs = buildContainerExecArgs(backend, settings, "root", null, "[ -x /usr/local/bin/code-droiddeb ]").getOrNull()
         val hasVsCode = checkArgs != null &&
-            commandRunner.run(checkArgs, asRoot = backend == ResolvedBackend.ROOT, timeoutSeconds = 8L).isSuccess
+            runContainerCommand(backend, checkArgs, timeoutSeconds = 10L).isSuccess
         if (!hasVsCode) {
             logStore.info("VSCode", "VS Code not installed yet — running automatic first-time installation...")
             val prov = provisionVsCode(backend, settings)
             if (!prov.isSuccess) return prov
         }
-        val x11Dir = detectX11SocketDirectoryLive(backend)
+        val useTermuxX11 = settings.desktopUseTermuxX11
+        val x11Dir = if (useTermuxX11) detectX11SocketDirectoryLive(backend) else null
         if (x11Dir != null) prepareX11HostAccess(backend, x11Dir)
-        val targetDisplay = if (x11Dir != null) settings.x11Display else ":1"
-        val inner = "DISPLAY=$targetDisplay nohup code-droiddeb >/tmp/vscode-droiddeb.log 2>&1 &"
-        val args = buildContainerExecArgs(backend, settings, settings.containerUser, targetDisplay, inner).getOrElse { err ->
+        val fallbackDisplay = when {
+            useTermuxX11 && x11Dir != null -> settings.x11Display
+            backend == ResolvedBackend.NON_ROOT -> "127.0.0.1:1"
+            else -> ":1"
+        }
+        val inner = "ACTIVE_DISP=\"$fallbackDisplay\"; " +
+            "[ -s /tmp/droiddeb-active-display ] && ACTIVE_DISP=\"\$(cat /tmp/droiddeb-active-display)\"; " +
+            "DISPLAY=\"\$ACTIVE_DISP\" nohup code-droiddeb </dev/null >/tmp/vscode-droiddeb.log 2>&1 &"
+        val args = buildContainerExecArgs(
+            backend = backend,
+            settings = settings,
+            user = settings.containerUser,
+            displayVal = fallbackDisplay,
+            innerCommand = inner,
+            bindX11Socket = useTermuxX11
+        ).getOrElse { err ->
             return CommandResult(1, "", err.message ?: "Error")
         }
         return runContainerCommand(
