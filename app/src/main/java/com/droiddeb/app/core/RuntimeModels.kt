@@ -195,6 +195,24 @@ data class AppSettings(
     }
 }
 
+data class TelemetryHistory(
+    val cpu: List<Float> = emptyList(),
+    val temp: List<Float> = emptyList(),
+    val net: List<Float> = emptyList(),
+    val battery: List<Float> = emptyList(),
+    val memory: List<Float> = emptyList(),
+    val storage: List<Float> = emptyList()
+) {
+    fun append(t: SystemTelemetry, maxPoints: Int = 24): TelemetryHistory = TelemetryHistory(
+        cpu = (cpu + t.cpuLoadPercent).takeLast(maxPoints),
+        temp = (temp + (t.temperatureCelsius ?: t.batteryTempCelsius ?: 0f)).takeLast(maxPoints),
+        net = (net + t.netDownKbPerSec).takeLast(maxPoints),
+        battery = (battery + t.batteryPercent.toFloat()).takeLast(maxPoints),
+        memory = (memory + (t.memoryUsedMb / 1024f)).takeLast(maxPoints),
+        storage = (storage + t.storageUsedGb).takeLast(maxPoints)
+    )
+}
+
 data class DroidDebUiState(
     val activeSection: NavSection = NavSection.OVERVIEW,
     val settings: AppSettings = AppSettings(),
@@ -203,6 +221,7 @@ data class DroidDebUiState(
     val launcherBinaryReady: Boolean = false,
     val resolvedBackend: ResolvedBackend = ResolvedBackend.NON_ROOT,
     val telemetry: SystemTelemetry = SystemTelemetry(),
+    val telemetryHistory: TelemetryHistory = TelemetryHistory(),
     val network: NetworkReachInfo = NetworkReachInfo(),
     val hardware: HardwareConnectivityState = HardwareConnectivityState(),
     val rootfsStatus: RootfsCompatStatus = RootfsCompatStatus(),
@@ -215,6 +234,7 @@ data class DroidDebUiState(
     val webControlRunning: Boolean = false,
     val desktopGuiRunning: Boolean = false,
     val desktopGuiPid: Int? = null,
+    val lastDesktopError: String? = null,
     val x11SocketDetected: Boolean = false,
     val wakeLockHeld: Boolean = false,
     val services: List<ServiceItem> = emptyList(),

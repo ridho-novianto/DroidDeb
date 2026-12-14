@@ -13,6 +13,7 @@ import android.net.TrafficStats
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.os.StatFs
 import android.os.SystemClock
 import java.io.File
@@ -23,6 +24,8 @@ class SystemMetricsCollector(private val context: Context) {
 
     private var prevIdle: Long = 0L
     private var prevTotal: Long = 0L
+    private var prevProcCpuMs: Long = -1L
+    private var prevProcWallMs: Long = 0L
     private var prevRxBytes: Long = -1L
     private var prevTxBytes: Long = -1L
     private var prevNetSampleMs: Long = 0L
@@ -94,39 +97,81 @@ class SystemMetricsCollector(private val context: Context) {
     }
 
     private fun readCpuLoadPercent(): Float {
-        return try {
-            val line = File("/proc/stat").bufferedReader().use { it.readLine() } ?: return 0f
-            val parts = line.trim().split(Regex("\\s+"))
-            if (parts.size < 5 || parts[0] != "cpu") return 0f
-            val values = parts.drop(1).mapNotNull { it.toLongOrNull() }
-            val idle = values.getOrElse(3) { 0L } + values.getOrElse(4) { 0L }
-            val total = values.sum()
+        try {
+            val line = File("/proc/stat").bufferedReader().use { it.readLine() }
+            if (line != null) {
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size >= 5 && parts[0] == "cpu") {
+                    val values = parts.drop(1).mapNotNull { it.toLongOrNull() }
+                    val idle = values.getOrElse(3) { 0L } + values.getOrElse(4) { 0L }
+                    val total = values.sum()
 
-            val deltaIdle = idle - prevIdle
-            val deltaTotal = total - prevTotal
-            prevIdle = idle
-            prevTotal = total
+                    val deltaIdle = idle - prevIdle
+                    val deltaTotal = total - prevTotal
+                    prevIdle = idle
+                    prevTotal = total
 
-            if (deltaTotal <= 0L) {
-                0f
-            } else {
-                (((deltaTotal - deltaIdle).toFloat() / deltaTotal.toFloat()) * 100f).coerceIn(0f, 100f)
+                    if (deltaTotal > 0L) {
+                        return (((deltaTotal - deltaIdle).toFloat() / deltaTotal.toFloat()) * 100f).coerceIn(0f, 100f)
+                    }
+                }
             }
         } catch (_: Exception) {
-            // Android 8+ may restrict /proc/stat in non-root SELinux contexts; fallback to /proc/loadavg
-            readLoadAvgPercentFallback()
+            // Android 8+ blocks /proc/stat in non-root SELinux contexts
         }
+
+        readLoadAvgPercentFallback()?.let { return it }
+        readCpuFreqUtilizationFallback()?.let { return it }
+        return readProcessCpuDeltaFallback()
     }
 
-    private fun readLoadAvgPercentFallback(): Float {
+    private fun readLoadAvgPercentFallback(): Float? {
         return try {
             val text = File("/proc/loadavg").readText().trim()
-            val oneMinLoad = text.split(Regex("\\s+")).firstOrNull()?.toFloatOrNull() ?: return 0f
+            val oneMinLoad = text.split(Regex("\\s+")).firstOrNull()?.toFloatOrNull() ?: return null
             val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
             ((oneMinLoad / cores.toFloat()) * 100f).coerceIn(0f, 100f)
         } catch (_: Exception) {
-            0f
+            null
         }
+    }
+
+    private fun readCpuFreqUtilizationFallback(): Float? {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        var sumRatio = 0f
+        var counted = 0
+        for (i in 0 until cores) {
+            val base = "/sys/devices/system/cpu/cpu$i/cpufreq"
+            val cur = runCatching { File("$base/scaling_cur_freq").readText().trim().toLongOrNull() }.getOrNull()
+                ?: continue
+            val max = runCatching { File("$base/cpuinfo_max_freq").readText().trim().toLongOrNull() }.getOrNull()
+                ?: runCatching { File("$base/scaling_max_freq").readText().trim().toLongOrNull() }.getOrNull()
+                ?: continue
+            val min = runCatching { File("$base/cpuinfo_min_freq").readText().trim().toLongOrNull() }.getOrNull()
+                ?: 0L
+            if (max > 0L) {
+                val span = (max - min).coerceAtLeast(1L)
+                val ratio = if (cur > min) ((cur - min).toFloat() / span.toFloat()) else (cur.toFloat() / max.toFloat())
+                sumRatio += ratio.coerceIn(0.03f, 1f)
+                counted++
+            }
+        }
+        return if (counted > 0) ((sumRatio / counted.toFloat()) * 100f).coerceIn(1f, 100f) else null
+    }
+
+    private fun readProcessCpuDeltaFallback(): Float {
+        val nowCpu = Process.getElapsedCpuTime()
+        val nowWall = SystemClock.elapsedRealtime()
+        if (prevProcCpuMs < 0L || prevProcWallMs <= 0L) {
+            prevProcCpuMs = nowCpu
+            prevProcWallMs = nowWall
+            return 2f
+        }
+        val dCpu = (nowCpu - prevProcCpuMs).coerceAtLeast(0L)
+        val dWall = (nowWall - prevProcWallMs).coerceAtLeast(250L)
+        prevProcCpuMs = nowCpu
+        prevProcWallMs = nowWall
+        return ((dCpu.toFloat() / dWall.toFloat()) * 100f).coerceIn(1f, 100f)
     }
 
     private data class BatterySnapshot(

@@ -123,6 +123,14 @@ fun DesktopCodingScreen(
                 key = "Input",
                 value = "Touch + Bluetooth / USB OTG Keyboard & Mouse"
             )
+            if (!state.lastDesktopError.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = state.lastDesktopError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DroidDebColors.StatusError
+                )
+            }
 
             Spacer(Modifier.height(14.dp))
             Row(

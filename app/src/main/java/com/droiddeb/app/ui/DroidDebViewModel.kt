@@ -135,6 +135,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update {
                     it.copy(
                         telemetry = tel,
+                        telemetryHistory = it.telemetryHistory.append(tel),
                         hardware = hw,
                         network = net,
                         x11SocketDetected = x11Ready
@@ -425,19 +426,23 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         openOnPhoneScreen: Boolean = true
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+            _uiState.update { it.copy(isBusy = true, lastDesktopError = null) }
             val state = _uiState.value
             val (res, pid) = engine.startDesktopGui(state.resolvedBackend, state.settings, de)
             val running = pid != null
-            if (!res.isSuccess) {
-                logStore.error("DesktopGUI", "Failed to start ${de.label}: ${res.stderr}")
-            } else if (!running) {
-                logStore.warn("DesktopGUI", "${de.label} exited immediately; tap Install / Repair Desktop")
+            val errMsg = when {
+                !res.isSuccess -> res.stderr.ifBlank { "Failed to start ${de.label}" }
+                !running -> "${de.label} exited immediately — check Logs or tap Install Desktop"
+                else -> null
+            }
+            if (errMsg != null) {
+                logStore.error("DesktopGUI", errMsg)
             }
             _uiState.update {
                 it.copy(
                     desktopGuiRunning = running,
                     desktopGuiPid = pid,
+                    lastDesktopError = errMsg,
                     isBusy = false
                 )
             }
@@ -733,6 +738,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                     detail = when {
                         state.desktopGuiRunning && state.settings.desktopUseTermuxX11 -> "Termux:X11 ${state.settings.x11Display}"
                         state.desktopGuiRunning -> "Phone Screen Active"
+                        !state.lastDesktopError.isNullOrBlank() -> state.lastDesktopError.take(80)
                         state.settings.desktopUseTermuxX11 -> if (state.x11SocketDetected) "Termux:X11 Ready" else "Open Termux:X11"
                         else -> "Built-in Ready"
                     }
@@ -823,6 +829,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
               "desktopGuiRunning": ${s.desktopGuiRunning},
               "desktopEnvironment": "${s.settings.desktopEnvironment.cliValue}",
               "desktopUseTermuxX11": ${s.settings.desktopUseTermuxX11},
+              "lastDesktopError": ${s.lastDesktopError?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"},
               "x11SocketDetected": ${s.x11SocketDetected},
               "statusBanner": "${EmbeddedWebControlServer.jsonEscape(s.statusBannerMessage)}",
               "rootfs": {

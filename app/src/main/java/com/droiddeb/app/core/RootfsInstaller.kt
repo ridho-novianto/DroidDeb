@@ -289,7 +289,22 @@ class RootfsInstaller(
                                 }
                                 val target = File(destDir, entry.linkName.trimStart('/').removePrefix("./"))
                                 runCatching { Os.remove(outFile.absolutePath) }
-                                runCatching { Os.link(target.absolutePath, outFile.absolutePath) }
+                                val linked = runCatching { Os.link(target.absolutePath, outFile.absolutePath) }.isSuccess
+                                if (!linked) {
+                                    // Android Non-Root SELinux often denies hardlinks; fall back to copy or symlink
+                                    if (target.isFile) {
+                                        runCatching {
+                                            target.copyTo(outFile, overwrite = true)
+                                            if ((entry.mode and 0b001001001) != 0) {
+                                                Os.chmod(outFile.absolutePath, 493)
+                                            } else {
+                                                Os.chmod(outFile.absolutePath, 420)
+                                            }
+                                        }
+                                    } else {
+                                        runCatching { Os.symlink("/" + entry.linkName.trimStart('/').removePrefix("./"), outFile.absolutePath) }
+                                    }
+                                }
                             }
                             entry.isFile -> {
                                 outFile.parentFile?.let { p ->

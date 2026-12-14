@@ -17,6 +17,8 @@ import com.droiddeb.app.core.RootfsInstaller
 import com.droiddeb.app.core.SettingsRepository
 import com.droiddeb.app.core.ShellTarget
 import com.droiddeb.app.core.SystemMetricsCollector
+import com.droiddeb.app.core.SystemTelemetry
+import com.droiddeb.app.core.TelemetryHistory
 import com.droiddeb.app.web.EmbeddedWebControlServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -103,6 +105,16 @@ class DroidDebCoreTest {
         assertFalse(defaults.desktopUseTermuxX11)
         assertEquals("droiddeb", defaults.sshPassword)
         assertEquals("droiddeb", SettingsRepository.DEFAULT_WEB_PASSWORD)
+    }
+
+    @Test
+    fun telemetryHistoryRetainsBoundedSamples() {
+        var hist = TelemetryHistory()
+        for (i in 1..30) {
+            hist = hist.append(SystemTelemetry(cpuLoadPercent = i.toFloat(), batteryPercent = 80), maxPoints = 24)
+        }
+        assertEquals(24, hist.cpu.size)
+        assertEquals(30f, hist.cpu.last(), 0.01f)
     }
 
     @Test

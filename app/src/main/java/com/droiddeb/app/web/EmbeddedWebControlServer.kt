@@ -301,6 +301,7 @@ class EmbeddedWebControlServer(
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 <title>DroidDeb — Executive Console</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='16 16 76 76'%3E%3Cpath fill='%231D1016' stroke='%233B1E2B' stroke-width='2' d='M24,24 L84,24 Q90,24 90,30 L90,78 Q90,84 84,84 L24,84 Q18,84 18,78 L18,30 Q18,24 24,24 Z'/%3E%3Cpath fill='%23E11D48' d='M54,32 C66.15,32 76,41.85 76,54 C76,63.2 70.3,71.1 62.2,74.4 L59.7,68.2 C65.4,65.9 69.3,60.4 69.3,54 C69.3,45.5 62.5,38.7 54,38.7 C45.5,38.7 38.7,45.5 38.7,54 C38.7,60.1 42.3,65.3 47.4,67.8 L44.4,73.8 C36.9,70.1 32,62.6 32,54 C32,41.85 41.85,32 54,32 Z'/%3E%3Cpath fill='%23F43F5E' d='M54,44 C59.5,44 64,48.5 64,54 C64,57.8 61.9,61.1 58.7,62.8 L56.5,58.6 C58.2,57.7 59.3,56 59.3,54 C59.3,51.1 56.9,48.7 54,48.7 C51.1,48.7 48.7,51.1 48.7,54 C48.7,55.9 49.7,57.5 51.3,58.4 L49.1,62.6 C46,60.9 44,57.7 44,54 C44,48.5 48.5,44 54,44 Z'/%3E%3C/svg%3E"/>
 <style>
   :root {
     --bg: #0B0A0C; --sidebar: #111013; --card: #161419; --elev: #1F1C23;
@@ -315,15 +316,15 @@ class EmbeddedWebControlServer(
   /* Sidebar */
   .sidebar { width: 224px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 12px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
   .brand-row { display: flex; align-items: center; gap: 10px; padding: 2px 8px 16px; margin-bottom: 10px; border-bottom: 1px solid var(--border); }
-  .logo { width: 28px; height: 28px; border-radius: 7px; background: var(--accent); display: grid; place-items: center; font-weight: 700; color: #fff; font-size: 12px; letter-spacing: -0.02em; }
+  .logo-svg { width: 32px; height: 32px; border-radius: 7px; flex-shrink: 0; display: block; }
   .nav-btn { width: 100%; text-align: left; background: transparent; border: none; color: var(--sec); border-radius: 8px; padding: 9px 10px; font-size: 13px; font-weight: 500; cursor: pointer; display: flex; align-items: center; justify-content: space-between; transition: background 0.12s, color 0.12s; }
   .nav-btn:hover { background: var(--elev); color: var(--text); }
   .nav-btn.active { background: var(--elev); color: var(--text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
   .nav-sep { height: 1px; background: var(--border); margin: 10px 6px; }
   .footer { margin-top: auto; padding: 14px 8px 0; border-top: 1px solid var(--border); font-size: 11px; line-height: 1.45; color: var(--muted); }
 
-  /* Main canvas */
-  .main { flex: 1; padding: 28px 36px; max-width: 1180px; width: 100%; }
+  /* Main canvas — fluid full width on wide monitors */
+  .main { flex: 1; min-width: 0; width: 100%; max-width: none; padding: 28px 36px; }
   .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
   .page-title { font-size: 24px; font-weight: 600; margin: 0; letter-spacing: -0.02em; }
   .page-sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
@@ -356,7 +357,7 @@ class EmbeddedWebControlServer(
   .bar-track { width: 100%; height: 4px; border-radius: 4px; background: var(--elev); overflow: hidden; }
   .bar-fill { height: 100%; border-radius: 4px; background: var(--accent); transition: width 0.3s ease; }
   .bar-fill.ok { background: var(--ok); } .bar-fill.warn { background: var(--warn); } .bar-fill.err { background: var(--err); }
-  .spark { width: 100%; height: 30px; display: block; }
+  .spark { width: 100%; height: 42px; display: block; }
 
   /* Chips, status tags & controls */
   .reach-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; font-size: 12.5px; color: var(--muted); }
@@ -392,8 +393,8 @@ class EmbeddedWebControlServer(
 <body>
 
 <div id="authScreen" class="auth-wrap">
-  <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px;">
-    <div class="logo">DD</div>
+  <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;">
+    <svg class="logo-svg" viewBox="16 16 76 76" xmlns="http://www.w3.org/2000/svg"><path fill="#1D1016" stroke="#3B1E2B" stroke-width="2" d="M24,24 L84,24 Q90,24 90,30 L90,78 Q90,84 84,84 L24,84 Q18,84 18,78 L18,30 Q18,24 24,24 Z"/><path fill="#E11D48" d="M54,32 C66.15,32 76,41.85 76,54 C76,63.2 70.3,71.1 62.2,74.4 L59.7,68.2 C65.4,65.9 69.3,60.4 69.3,54 C69.3,45.5 62.5,38.7 54,38.7 C45.5,38.7 38.7,45.5 38.7,54 C38.7,60.1 42.3,65.3 47.4,67.8 L44.4,73.8 C36.9,70.1 32,62.6 32,54 C32,41.85 41.85,32 54,32 Z"/><path fill="#F43F5E" d="M54,44 C59.5,44 64,48.5 64,54 C64,57.8 61.9,61.1 58.7,62.8 L56.5,58.6 C58.2,57.7 59.3,56 59.3,54 C59.3,51.1 56.9,48.7 54,48.7 C51.1,48.7 48.7,51.1 48.7,54 C48.7,55.9 49.7,57.5 51.3,58.4 L49.1,62.6 C46,60.9 44,57.7 44,54 C44,48.5 48.5,44 54,44 Z"/></svg>
     <div>
       <div style="font-weight:600;font-size:16px;">DroidDeb Console</div>
       <div class="page-sub" style="margin:0;">Unrestricted Remote Control (Default: <code>droiddeb</code>)</div>
@@ -412,7 +413,7 @@ class EmbeddedWebControlServer(
 <div id="appShell" class="shell" style="display:none;">
   <aside class="sidebar">
     <div class="brand-row">
-      <div class="logo">DD</div>
+      <svg class="logo-svg" viewBox="16 16 76 76" xmlns="http://www.w3.org/2000/svg"><path fill="#1D1016" stroke="#3B1E2B" stroke-width="2" d="M24,24 L84,24 Q90,24 90,30 L90,78 Q90,84 84,84 L24,84 Q18,84 18,78 L18,30 Q18,24 24,24 Z"/><path fill="#E11D48" d="M54,32 C66.15,32 76,41.85 76,54 C76,63.2 70.3,71.1 62.2,74.4 L59.7,68.2 C65.4,65.9 69.3,60.4 69.3,54 C69.3,45.5 62.5,38.7 54,38.7 C45.5,38.7 38.7,45.5 38.7,54 C38.7,60.1 42.3,65.3 47.4,67.8 L44.4,73.8 C36.9,70.1 32,62.6 32,54 C32,41.85 41.85,32 54,32 Z"/><path fill="#F43F5E" d="M54,44 C59.5,44 64,48.5 64,54 C64,57.8 61.9,61.1 58.7,62.8 L56.5,58.6 C58.2,57.7 59.3,56 59.3,54 C59.3,51.1 56.9,48.7 54,48.7 C51.1,48.7 48.7,51.1 48.7,54 C48.7,55.9 49.7,57.5 51.3,58.4 L49.1,62.6 C46,60.9 44,57.7 44,54 C44,48.5 48.5,44 54,44 Z"/></svg>
       <div>
         <div style="font-weight:600;font-size:14px;">DroidDeb</div>
         <div style="font-size:11px;color:var(--muted);">Executive Console</div>
@@ -469,37 +470,37 @@ class EmbeddedWebControlServer(
         <div class="kpi">
           <div class="m-label">CPU load</div>
           <div class="m-val"><span id="mCpu">0</span><span class="unit">%</span></div>
-          <svg id="sparkCpu" class="spark" viewBox="0 0 180 30" preserveAspectRatio="none"></svg>
+          <svg id="sparkCpu" class="spark" viewBox="0 0 240 42" preserveAspectRatio="none"></svg>
           <div id="mCpuSub" class="m-sub">DroidDeb</div>
         </div>
         <div class="kpi">
           <div class="m-label">Temperature</div>
           <div class="m-val"><span id="mTemp">--</span><span class="unit">°C</span></div>
-          <div class="bar-track"><div id="barTemp" class="bar-fill" style="width:0%"></div></div>
+          <svg id="sparkTemp" class="spark" viewBox="0 0 240 42" preserveAspectRatio="none"></svg>
           <div id="mTempSub" class="m-sub">Thermal nominal</div>
         </div>
         <div class="kpi">
           <div class="m-label">Network</div>
           <div class="m-val"><span id="mNetDown">↓ 0</span><span class="unit">KB/s</span></div>
-          <svg id="sparkNet" class="spark" viewBox="0 0 180 30" preserveAspectRatio="none"></svg>
+          <svg id="sparkNet" class="spark" viewBox="0 0 240 42" preserveAspectRatio="none"></svg>
           <div id="mNetSub" class="m-sub">↑ 0 KB/s upload</div>
         </div>
         <div class="kpi">
           <div class="m-label">Battery</div>
           <div class="m-val"><span id="mBat">--</span><span class="unit">%</span></div>
-          <div class="bar-track"><div id="barBat" class="bar-fill ok" style="width:0%"></div></div>
+          <svg id="sparkBat" class="spark" viewBox="0 0 240 42" preserveAspectRatio="none"></svg>
           <div id="mBatSub" class="m-sub">Reading status...</div>
         </div>
         <div class="kpi">
           <div class="m-label">Memory in use</div>
           <div class="m-val"><span id="mMem">--</span><span class="unit" id="mMemTotal">/ -- GB</span></div>
-          <div class="bar-track"><div id="barMem" class="bar-fill ok" style="width:0%"></div></div>
+          <svg id="sparkMem" class="spark" viewBox="0 0 240 42" preserveAspectRatio="none"></svg>
           <div id="mMemSub" class="m-sub">-- GB free</div>
         </div>
         <div class="kpi">
           <div class="m-label">Storage in use</div>
           <div class="m-val"><span id="mSto">--</span><span class="unit" id="mStoTotal">/ -- GB</span></div>
-          <div class="bar-track"><div id="barSto" class="bar-fill ok" style="width:0%"></div></div>
+          <svg id="sparkSto" class="spark" viewBox="0 0 240 42" preserveAspectRatio="none"></svg>
           <div id="mStoSub" class="m-sub">-- GB free</div>
         </div>
       </div>
@@ -730,8 +731,8 @@ class EmbeddedWebControlServer(
 
 <script>
 let activeToken = localStorage.getItem('droiddeb_token') || sessionStorage.getItem('droiddeb_token') || '';
-const cpuHist = new Array(20).fill(0);
-const downHist = new Array(20).fill(0);
+const hist = { cpu: [], temp: [], net: [], bat: [], mem: [], sto: [] };
+const MAX_HIST = 24;
 const cmdHistory = [];
 let histIdx = -1;
 let currentDir = '/home/droiddeb';
@@ -796,14 +797,45 @@ async function connectPanel() {
   }
 }
 
-function renderSparkline(svgId, series, stroke, fill, maxVal) {
+function pushHist(key, val) {
+  const arr = hist[key];
+  const v = Number.isFinite(val) ? val : 0;
+  if (arr.length === 0) arr.push(v, v);
+  else arr.push(v);
+  while (arr.length > MAX_HIST) arr.shift();
+  return arr;
+}
+
+function renderSparkline(svgId, series, stroke, fillRgb) {
   const svg = document.getElementById(svgId);
-  if (!svg) return;
-  const w = 180, h = 30;
-  const top = Math.max(maxVal, ...series, 1);
-  const pts = series.map((v, i) => ((i / (series.length - 1)) * w).toFixed(1) + ',' + (h - 2 - ((v / top) * (h - 6))).toFixed(1));
-  svg.innerHTML = '<polygon points="0,' + h + ' ' + pts.join(' ') + ' ' + w + ',' + h + '" fill="' + fill + '"/>' +
-    '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + stroke + '" stroke-width="1.6"/>';
+  if (!svg || !series.length) return;
+  const w = 240, h = 42, pad = 4;
+  const minV = Math.min(...series);
+  const maxV = Math.max(...series);
+  const span = maxV - minV;
+  const usable = h - pad * 2;
+  const coords = series.map((v, i) => {
+    const x = (i / Math.max(1, series.length - 1)) * w;
+    const norm = span > 0.001 ? ((v - minV) / span) * 0.76 + 0.14 : 0.5;
+    const y = h - pad - norm * usable;
+    return [x, y];
+  });
+  let d = 'M ' + coords[0][0].toFixed(1) + ',' + coords[0][1].toFixed(1);
+  for (let i = 1; i < coords.length; i++) {
+    const [px, py] = coords[i - 1], [cx, cy] = coords[i];
+    const mx = ((px + cx) / 2).toFixed(1);
+    d += ' C ' + mx + ',' + py.toFixed(1) + ' ' + mx + ',' + cy.toFixed(1) + ' ' + cx.toFixed(1) + ',' + cy.toFixed(1);
+  }
+  const area = d + ' L ' + w + ',' + h + ' L 0,' + h + ' Z';
+  const last = coords[coords.length - 1];
+  const gid = 'g_' + svgId;
+  svg.innerHTML =
+    '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
+    '<stop offset="0%" stop-color="rgba(' + fillRgb + ',0.28)"/>' +
+    '<stop offset="100%" stop-color="rgba(' + fillRgb + ',0.0)"/></linearGradient></defs>' +
+    '<path d="' + area + '" fill="url(#' + gid + ')"/>' +
+    '<path d="' + d + '" fill="none" stroke="' + stroke + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="2.8" fill="' + stroke + '"/>';
 }
 
 function renderServicesInto(elId, st) {
@@ -856,42 +888,40 @@ function renderStatus(st) {
   document.getElementById('ovBannerSub').textContent = runningCount + '/' + totalCount + ' running · ' + st.uptime;
 
   const cpu = Number(st.cpuLoadPercent || 0);
-  cpuHist.push(cpu); cpuHist.shift();
   document.getElementById('mCpu').textContent = cpu.toFixed(0);
   document.getElementById('mCpuSub').textContent = st.cpuCores + ' cores · ' + st.primaryAbi;
-  renderSparkline('sparkCpu', cpuHist, '#D70A53', 'rgba(215,10,83,0.16)', 100);
+  renderSparkline('sparkCpu', pushHist('cpu', cpu), '#E11D48', '225,29,72');
 
-  const temp = st.temperatureCelsius;
-  document.getElementById('mTemp').textContent = temp !== null ? Number(temp).toFixed(1) : 'N/A';
-  const barTemp = document.getElementById('barTemp');
-  barTemp.style.width = (temp !== null ? Math.min(100, (temp / 80) * 100) : 0) + '%';
-  barTemp.className = 'bar-fill ' + (temp > 50 ? 'err' : (temp > 42 ? 'warn' : 'ok'));
+  const temp = st.temperatureCelsius !== null ? Number(st.temperatureCelsius) : null;
+  document.getElementById('mTemp').textContent = temp !== null ? temp.toFixed(1) : 'N/A';
+  const tempStroke = temp !== null && temp > 50 ? '#EF4444' : (temp !== null && temp > 42 ? '#EAB308' : '#22C55E');
+  const tempRgb = temp !== null && temp > 50 ? '239,68,68' : (temp !== null && temp > 42 ? '234,179,8' : '34,197,94');
+  renderSparkline('sparkTemp', pushHist('temp', temp ?? 0), tempStroke, tempRgb);
   document.getElementById('mTempSub').textContent = 'CPU' + (st.batteryTempCelsius ? ' · battery ' + Number(st.batteryTempCelsius).toFixed(1) + ' °C' : '') + (temp > 45 ? ' · warm' : ' · normal');
 
   const down = Number(st.netDownKbPerSec || 0);
   const up = Number(st.netUpKbPerSec || 0);
-  downHist.push(down); downHist.shift();
   document.getElementById('mNetDown').textContent = '↓ ' + down.toFixed(0);
   document.getElementById('mNetSub').textContent = '↑ ' + up.toFixed(0) + ' KB/s upload';
-  renderSparkline('sparkNet', downHist, '#22C55E', 'rgba(34,197,94,0.14)', 100);
+  renderSparkline('sparkNet', pushHist('net', down), '#22C55E', '34,197,94');
 
   const bat = Number(st.batteryPercent || 0);
   document.getElementById('mBat').textContent = bat;
-  const barBat = document.getElementById('barBat');
-  barBat.style.width = bat + '%';
-  barBat.className = 'bar-fill ' + (bat < 20 ? 'err' : (bat < 40 ? 'warn' : 'ok'));
+  const batStroke = bat < 20 ? '#EF4444' : (bat < 40 ? '#EAB308' : '#22C55E');
+  const batRgb = bat < 20 ? '239,68,68' : (bat < 40 ? '234,179,8' : '34,197,94');
+  renderSparkline('sparkBat', pushHist('bat', bat), batStroke, batRgb);
   document.getElementById('mBatSub').textContent = st.batteryStatus || 'On battery';
 
   const memUsedGb = (st.memoryUsedMb / 1024), memTotalGb = (st.memoryTotalMb / 1024);
   document.getElementById('mMem').textContent = memUsedGb.toFixed(1);
   document.getElementById('mMemTotal').textContent = '/ ' + memTotalGb.toFixed(1) + ' GB';
-  document.getElementById('barMem').style.width = (st.memoryTotalMb > 0 ? (st.memoryUsedMb / st.memoryTotalMb) * 100 : 0).toFixed(1) + '%';
+  renderSparkline('sparkMem', pushHist('mem', memUsedGb), '#38BDF8', '56,189,248');
   document.getElementById('mMemSub').textContent = Math.max(0, memTotalGb - memUsedGb).toFixed(1) + ' GB free';
 
   const stoUsed = Number(st.storageUsedGb || 0), stoTotal = Number(st.storageTotalGb || 0);
   document.getElementById('mSto').textContent = stoUsed.toFixed(1);
   document.getElementById('mStoTotal').textContent = '/ ' + stoTotal.toFixed(1) + ' GB';
-  document.getElementById('barSto').style.width = (stoTotal > 0 ? (stoUsed / stoTotal) * 100 : 0).toFixed(1) + '%';
+  renderSparkline('sparkSto', pushHist('sto', stoUsed), '#A855F7', '168,85,247');
   document.getElementById('mStoSub').textContent = Math.max(0, stoTotal - stoUsed).toFixed(1) + ' GB free';
 
   const chips = [

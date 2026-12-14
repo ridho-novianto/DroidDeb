@@ -47,6 +47,7 @@ import com.droiddeb.app.core.ServiceHealth
 import com.droiddeb.app.ui.components.CrimsonCard
 import com.droiddeb.app.ui.components.CrimsonPrimaryButton
 import com.droiddeb.app.ui.components.CrimsonSecondaryButton
+import com.droiddeb.app.ui.components.DroidDebBrandLogo
 import com.droiddeb.app.ui.components.StatusBadge
 import com.droiddeb.app.ui.components.StatusBanner
 import com.droiddeb.app.ui.components.TelemetryMetricCard
@@ -80,22 +81,29 @@ fun OverviewScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Overview",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp,
-                    color = DroidDebColors.TextPrimary
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${tel.deviceModel.ifBlank { "Android" }} · ${tel.androidVersion} · ${tel.uptimeFormatted}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = DroidDebColors.TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DroidDebBrandLogo(size = 34.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Overview",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
+                        color = DroidDebColors.TextPrimary
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        text = "${tel.deviceModel.ifBlank { "Android" }} · ${tel.androidVersion} · ${tel.uptimeFormatted}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DroidDebColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusBadge(
@@ -125,7 +133,8 @@ fun OverviewScreen(
             )
         }
 
-        // 3. 6 Executive KPI Metric Cards (2x3)
+        // 3. 6 Executive KPI Metric Cards with Live Auto-Scaled Line Charts (2x3)
+        val hist = state.telemetryHistory
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -137,6 +146,7 @@ fun OverviewScreen(
                 sublabel = "${Runtime.getRuntime().availableProcessors()} cores · ${tel.primaryAbi}",
                 progress = (cpuPct / 100f).coerceIn(0f, 1f),
                 accentColor = if (cpuPct > 85f) DroidDebColors.StatusError else DroidDebColors.DebianCrimson,
+                history = hist.cpu,
                 modifier = Modifier.weight(1f)
             )
             val temp = tel.temperatureCelsius
@@ -155,6 +165,7 @@ fun OverviewScreen(
                     temp > 42f -> DroidDebColors.StatusWarning
                     else -> DroidDebColors.StatusHealthy
                 },
+                history = hist.temp,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -169,6 +180,7 @@ fun OverviewScreen(
                 sublabel = String.format(Locale.US, "↑ %.0f KB/s · whole phone", tel.netUpKbPerSec),
                 progress = (tel.netDownKbPerSec / 512f).coerceIn(0.05f, 1f),
                 accentColor = DroidDebColors.StatusHealthy,
+                history = hist.net,
                 modifier = Modifier.weight(1f)
             )
             TelemetryMetricCard(
@@ -181,6 +193,7 @@ fun OverviewScreen(
                     tel.batteryPercent < 40 -> DroidDebColors.StatusWarning
                     else -> DroidDebColors.StatusHealthy
                 },
+                history = hist.battery,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -197,6 +210,7 @@ fun OverviewScreen(
                 sublabel = String.format(Locale.US, "%.1f GB free", (memTotalGb - memUsedGb).coerceAtLeast(0f)),
                 progress = tel.memoryRatio,
                 accentColor = if (tel.memoryRatio > 0.85f) DroidDebColors.StatusWarning else DroidDebColors.StatusHealthy,
+                history = hist.memory,
                 modifier = Modifier.weight(1f)
             )
             TelemetryMetricCard(
@@ -205,6 +219,7 @@ fun OverviewScreen(
                 sublabel = String.format(Locale.US, "%.1f GB free", (tel.storageTotalGb - tel.storageUsedGb).coerceAtLeast(0f)),
                 progress = tel.storageRatio,
                 accentColor = if (tel.storageRatio > 0.90f) DroidDebColors.StatusError else DroidDebColors.StatusHealthy,
+                history = hist.storage,
                 modifier = Modifier.weight(1f)
             )
         }

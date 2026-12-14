@@ -6,6 +6,8 @@
 package com.droiddeb.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,15 +38,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.droiddeb.app.R
 import com.droiddeb.app.core.ServiceHealth
 import com.droiddeb.app.ui.theme.DroidDebColors
 import com.droiddeb.app.ui.theme.DroidDebShapes
@@ -167,12 +179,95 @@ fun StatusBadge(
 }
 
 @Composable
+fun DroidDebBrandLogo(
+    size: Dp = 32.dp,
+    modifier: Modifier = Modifier
+) {
+    Image(
+        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+        contentDescription = "DroidDeb Logo",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(DroidDebShapes.Control)
+    )
+}
+
+@Composable
+fun MetricSparkline(
+    values: List<Float>,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp)
+    ) {
+        val w = size.width
+        val h = size.height
+        val padY = 3f
+        val usableH = (h - padY * 2f).coerceAtLeast(1f)
+        val series = when {
+            values.isEmpty() -> listOf(0f, 0f)
+            values.size == 1 -> listOf(values[0], values[0])
+            else -> values
+        }
+        val minV = series.min()
+        val maxV = series.max()
+        val span = (maxV - minV)
+
+        val points = series.mapIndexed { idx, v ->
+            val x = (idx.toFloat() / (series.size - 1).coerceAtLeast(1)) * w
+            val norm = if (span > 0.001f) {
+                ((v - minV) / span) * 0.76f + 0.14f
+            } else {
+                0.5f
+            }
+            val y = h - padY - (norm * usableH)
+            Offset(x, y)
+        }
+
+        val linePath = Path().apply {
+            moveTo(points.first().x, points.first().y)
+            for (i in 1 until points.size) {
+                val prev = points[i - 1]
+                val curr = points[i]
+                val midX = (prev.x + curr.x) / 2f
+                cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
+            }
+        }
+        val fillPath = Path().apply {
+            addPath(linePath)
+            lineTo(points.last().x, h)
+            lineTo(points.first().x, h)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(color.copy(alpha = 0.22f), color.copy(alpha = 0.0f)),
+                startY = 0f,
+                endY = h
+            )
+        )
+        drawPath(
+            path = linePath,
+            color = color,
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+@Composable
 fun TelemetryMetricCard(
     label: String,
     value: String,
     sublabel: String,
     progress: Float,
     accentColor: Color = DroidDebColors.DebianCrimsonBright,
+    history: List<Float> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -188,7 +283,7 @@ fun TelemetryMetricCard(
                 color = DroidDebColors.TextSecondary,
                 maxLines = 1
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = value,
                 fontSize = 21.sp,
@@ -198,9 +293,13 @@ fun TelemetryMetricCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(10.dp))
-            CrimsonProgressBar(progress = progress, color = accentColor)
             Spacer(Modifier.height(8.dp))
+            if (history.isNotEmpty()) {
+                MetricSparkline(values = history, color = accentColor)
+            } else {
+                CrimsonProgressBar(progress = progress, color = accentColor)
+            }
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = sublabel,
                 style = MaterialTheme.typography.bodySmall,

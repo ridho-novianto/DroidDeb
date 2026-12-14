@@ -35,6 +35,7 @@ class ContainerEngine(
     private var cachedRootX11Dir: String? = null
 
     private val autoHealedRootfses: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+    private val nonRootProcesses = java.util.concurrent.ConcurrentHashMap<String, Process>()
 
     data class ContainerRuntimeSnapshot(
         val rootfsStatus: RootfsCompatStatus,
@@ -378,13 +379,14 @@ class ContainerEngine(
             runCatching { Os.chmod(rootfsTmp.absolutePath, 0b111_111_111) }
             File(rootfsDir, "dev/shm").mkdirs()
             File(rootfsDir, "run").mkdirs()
+            File(rootfsDir, "opt/droiddeb").mkdirs()
+            File(rootfsDir, "mnt/sdcard").mkdirs()
             File(rootfsDir, containerHome.removePrefix("/")).mkdirs()
 
             val cmd = mutableListOf(
                 proot,
                 "--link2symlink",
                 "--kill-on-exit",
-                "--sysvipc",
                 "-0",
                 "-r", rootfs,
                 "-b", "/dev",
@@ -474,8 +476,10 @@ class ContainerEngine(
 
     private fun buildNonRootHostEnv(): Map<String, String> {
         val libDir = context.applicationInfo.nativeLibraryDir
+        val tmpDir = context.cacheDir.apply { mkdirs() }.absolutePath
         return buildMap {
-            put("PROOT_TMP_DIR", context.cacheDir.absolutePath)
+            put("TMPDIR", tmpDir)
+            put("PROOT_TMP_DIR", tmpDir)
             put("PROOT_NO_SECCOMP", "1")
             put("LD_LIBRARY_PATH", libDir)
             val loader = File(libDir, "libproot_loader.so")
@@ -483,6 +487,102 @@ class ContainerEngine(
             val loader32 = File(libDir, "libproot_loader32.so")
             if (loader32.exists()) put("PROOT_LOADER_32", loader32.absolutePath)
         }
+    }
+
+    private fun extractProcessPid(process: Process): Int? {
+        runCatching {
+            val field = process.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            return field.getInt(process)
+        }
+        val match = Regex("""pid=(\d+)""").find(process.toString())
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    private suspend fun launchDetachedProcess(
+        key: String,
+        backend: ResolvedBackend,
+        args: List<String>,
+        stateDir: String,
+        pidFile: String,
+        logFile: String,
+        logTag: String
+    ): Pair<CommandResult, Int?> {
+        return if (backend == ResolvedBackend.NON_ROOT) {
+            withContext(Dispatchers.IO) {
+                try {
+                    File(stateDir).mkdirs()
+                    val logF = File(logFile).apply { writeText("") }
+                    val pb = ProcessBuilder(args).apply {
+                        environment().putAll(buildNonRootHostEnv())
+                        redirectInput(File("/dev/null"))
+                        redirectOutput(ProcessBuilder.Redirect.to(logF))
+                        redirectErrorStream(true)
+                    }
+                    val proc = pb.start()
+                    nonRootProcesses[key] = proc
+                    val pid = extractProcessPid(proc)
+                    if (pid != null) {
+                        runCatching { File(pidFile).writeText("$pid\n") }
+                    }
+                    CommandResult(0, pid?.toString().orEmpty(), "") to pid
+                } catch (e: Exception) {
+                    val msg = e.message ?: e.javaClass.simpleName
+                    logStore.error(logTag, "Failed to launch non-root process: $msg")
+                    CommandResult(127, "", msg) to null
+                }
+            }
+        } else {
+            val escapedCmd = args.joinToString(" ") { CommandRunner.shellEscape(it) }
+            val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
+                ": > ${CommandRunner.shellEscape(logFile)} && " +
+                "( trap '' HUP; exec $escapedCmd </dev/null >> ${CommandRunner.shellEscape(logFile)} 2>&1 ) & " +
+                "echo \$! > ${CommandRunner.shellEscape(pidFile)} && cat ${CommandRunner.shellEscape(pidFile)}"
+            val res = commandRunner.run(
+                command = listOf("sh", "-c", launchScript),
+                asRoot = true,
+                timeoutSeconds = 20L,
+                logTag = logTag
+            )
+            res to res.stdout.lines().lastOrNull()?.trim()?.toIntOrNull()
+        }
+    }
+
+    private suspend fun queryManagedPid(key: String, backend: ResolvedBackend, pidFile: String): Int? {
+        if (backend == ResolvedBackend.NON_ROOT) {
+            val proc = nonRootProcesses[key]
+            if (proc != null) {
+                if (proc.isAlive) return extractProcessPid(proc) ?: 1
+                nonRootProcesses.remove(key)
+            }
+        }
+        val escPid = CommandRunner.shellEscape(pidFile)
+        val res = commandRunner.run(
+            command = listOf("sh", "-c", "if [ -f $escPid ]; then P=\$(cat $escPid 2>/dev/null); [ -n \"\$P\" ] && kill -0 \"\$P\" 2>/dev/null && echo \"\$P\"; fi"),
+            asRoot = backend == ResolvedBackend.ROOT,
+            timeoutSeconds = 5L
+        )
+        return res.stdout.trim().toIntOrNull()
+    }
+
+    private suspend fun stopManagedProcess(key: String, backend: ResolvedBackend, pidFile: String): CommandResult {
+        if (backend == ResolvedBackend.NON_ROOT) {
+            nonRootProcesses.remove(key)?.let { proc ->
+                runCatching { proc.destroy() }
+                runCatching {
+                    if (proc.isAlive) proc.destroyForcibly()
+                }
+            }
+        }
+        val escPid = CommandRunner.shellEscape(pidFile)
+        return commandRunner.run(
+            command = listOf(
+                "sh", "-c",
+                "if [ -f $escPid ]; then P=\$(cat $escPid 2>/dev/null); [ -n \"\$P\" ] && (kill -TERM -\$P \$P 2>/dev/null || kill \$P 2>/dev/null || true; sleep 1; kill -9 \$P 2>/dev/null || true); rm -f $escPid; fi"
+            ),
+            asRoot = backend == ResolvedBackend.ROOT,
+            timeoutSeconds = 10L
+        )
     }
 
     private suspend fun runContainerCommand(
@@ -594,30 +694,25 @@ class ContainerEngine(
             return CommandResult(1, "", err.message ?: "Error") to null
         }
 
-        val escapedCmd = args.joinToString(" ") { CommandRunner.shellEscape(it) }
-        val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
-            "nohup $escapedCmd </dev/null >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
-            "echo \$! > ${CommandRunner.shellEscape(pidFile)} && sleep 1 && cat ${CommandRunner.shellEscape(pidFile)}"
-
         logStore.info("MobileServer", "Starting sshd via ${backend.cliValue} on port $port...")
-        val res = commandRunner.run(
-            command = listOf("sh", "-c", launchScript),
-            env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 20L,
+        val (res, _) = launchDetachedProcess(
+            key = "sshd",
+            backend = backend,
+            args = args,
+            stateDir = stateDir,
+            pidFile = pidFile,
+            logFile = logFile,
             logTag = "MobileServer"
         )
-        commandRunner.run(command = listOf("sh", "-c", "sleep 1"), timeoutSeconds = 6L)
 
         var listening = false
-        for (attempt in 0 until 8) {
+        for (attempt in 0 until 15) {
             if (isLocalPortOpen(port)) {
                 listening = true
                 break
             }
-            if (attempt < 7) {
-                commandRunner.run(command = listOf("sh", "-c", "sleep 1"), timeoutSeconds = 6L)
-            }
+            if (attempt >= 2 && querySshServerPid(backend, settings) == null) break
+            kotlinx.coroutines.delay(1000L)
         }
 
         val pid = querySshServerPid(backend, settings)
@@ -639,24 +734,13 @@ class ContainerEngine(
 
     suspend fun stopSshServer(backend: ResolvedBackend, settings: AppSettings): CommandResult {
         val pidFile = "${stateDirFor(backend)}/sshd.pid"
-        val escPid = CommandRunner.shellEscape(pidFile)
         logStore.info("MobileServer", "Stopping sshd (${backend.cliValue})...")
-        return commandRunner.run(
-            command = listOf("sh", "-c", "if [ -f $escPid ]; then kill \$(cat $escPid) 2>/dev/null || true; rm -f $escPid; fi"),
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 10L
-        )
+        return stopManagedProcess("sshd", backend, pidFile)
     }
 
     suspend fun querySshServerPid(backend: ResolvedBackend, settings: AppSettings): Int? {
         val pidFile = "${stateDirFor(backend)}/sshd.pid"
-        val escPid = CommandRunner.shellEscape(pidFile)
-        val res = commandRunner.run(
-            command = listOf("sh", "-c", "if [ -f $escPid ]; then P=\$(cat $escPid); kill -0 \$P 2>/dev/null && echo \$P; fi"),
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 5L
-        )
-        return res.stdout.trim().toIntOrNull()
+        return queryManagedPid("sshd", backend, pidFile)
     }
 
     suspend fun startDesktopGui(
@@ -728,23 +812,20 @@ class ContainerEngine(
             return CommandResult(1, "", err.message ?: "Error") to null
         }
 
-        val escapedCmd = args.joinToString(" ") { CommandRunner.shellEscape(it) }
-        val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
-            ": > ${CommandRunner.shellEscape(logFile)} && " +
-            "nohup $escapedCmd </dev/null >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
-            "echo \$! > ${CommandRunner.shellEscape(pidFile)}"
-
         logStore.info("DesktopGUI", "Launching ${de.label} ($guiMode · ${backend.cliValue})...")
-        val res = commandRunner.run(
-            command = listOf("sh", "-c", launchScript),
-            env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 20L,
+        val guiKey = "gui-${de.cliValue}"
+        val (res, _) = launchDetachedProcess(
+            key = guiKey,
+            backend = backend,
+            args = args,
+            stateDir = stateDir,
+            pidFile = pidFile,
+            logFile = logFile,
             logTag = "DesktopGUI"
         )
 
         // Wait for display bridge (:6080 in builtin mode; PRoot needs extra seconds for Python websockify)
-        val maxWaitSec = if (backend == ResolvedBackend.NON_ROOT) 35 else 20
+        val maxWaitSec = if (backend == ResolvedBackend.NON_ROOT) 40 else 20
         var ready = false
         for (attempt in 0 until maxWaitSec) {
             if (!useTermuxX11) {
@@ -761,7 +842,7 @@ class ContainerEngine(
                     break
                 }
             }
-            commandRunner.run(command = listOf("sh", "-c", "sleep 1"), timeoutSeconds = 5L)
+            kotlinx.coroutines.delay(1000L)
         }
 
         val pid = queryDesktopGuiPid(backend, settings, de)
@@ -784,17 +865,14 @@ class ContainerEngine(
         de: DesktopEnvironment = settings.desktopEnvironment
     ): CommandResult {
         val pidFile = "${stateDirFor(backend)}/gui-${de.cliValue}.pid"
-        val escPid = CommandRunner.shellEscape(pidFile)
-        val res = commandRunner.run(
-            command = listOf(
-                "sh", "-c",
-                "if [ -f $escPid ]; then P=\$(cat $escPid 2>/dev/null); kill -TERM -\$P \$P 2>/dev/null || kill \$P 2>/dev/null || true; sleep 1; kill -9 \$P 2>/dev/null || true; rm -f $escPid; fi; " +
-                    "pkill -f 'Xtigervnc :1' 2>/dev/null || true; pkill -f 'websockify.*6080' 2>/dev/null || true"
-            ),
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 12L
-        )
-        if (backend == ResolvedBackend.NON_ROOT) {
+        val res = stopManagedProcess("gui-${de.cliValue}", backend, pidFile)
+        if (backend == ResolvedBackend.ROOT) {
+            commandRunner.run(
+                command = listOf("sh", "-c", "pkill -f 'Xtigervnc :1' 2>/dev/null || true; pkill -f 'websockify.*6080' 2>/dev/null || true"),
+                asRoot = true,
+                timeoutSeconds = 6L
+            )
+        } else {
             val rootfs = settings.effectiveRootfsPath(backend, settings.debianSuite)
             runCatching { File(rootfs, "tmp/.X1-lock").delete() }
             runCatching { File(rootfs, "tmp/.X11-unix/X1").delete() }
@@ -808,13 +886,7 @@ class ContainerEngine(
         de: DesktopEnvironment = settings.desktopEnvironment
     ): Int? {
         val pidFile = "${stateDirFor(backend)}/gui-${de.cliValue}.pid"
-        val escPid = CommandRunner.shellEscape(pidFile)
-        val res = commandRunner.run(
-            command = listOf("sh", "-c", "if [ -f $escPid ]; then P=\$(cat $escPid); kill -0 \$P 2>/dev/null && echo \$P; fi"),
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 5L
-        )
-        return res.stdout.trim().toIntOrNull()
+        return queryManagedPid("gui-${de.cliValue}", backend, pidFile)
     }
 
     suspend fun launchVsCodeOnAndroidX11(backend: ResolvedBackend, settings: AppSettings): CommandResult {
@@ -992,29 +1064,35 @@ class ContainerEngine(
         val args = buildContainerExecArgs(backend, settings, "root", null, command).getOrElse {
             return CommandResult(1, "", it.message ?: "Error")
         }
-        val escapedArgs = args.joinToString(" ") { CommandRunner.shellEscape(it) }
-        val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
-            "printf '%s' ${CommandRunner.shellEscape(command)} > ${CommandRunner.shellEscape(cmdFile)} && " +
-            "nohup $escapedArgs </dev/null >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
-            "echo \$! > ${CommandRunner.shellEscape(pidFile)}"
+        if (backend == ResolvedBackend.NON_ROOT) {
+            runCatching {
+                File(stateDir).mkdirs()
+                File(cmdFile).writeText(command)
+            }
+        } else {
+            commandRunner.run(
+                command = listOf("sh", "-c", "mkdir -p ${CommandRunner.shellEscape(stateDir)} && printf '%s' ${CommandRunner.shellEscape(command)} > ${CommandRunner.shellEscape(cmdFile)}"),
+                asRoot = true,
+                timeoutSeconds = 6L
+            )
+        }
         logStore.info("Daemon", "Starting custom daemon '$safeName': $command")
-        return commandRunner.run(
-            command = listOf("sh", "-c", launchScript),
-            env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 15L
+        val (res, _) = launchDetachedProcess(
+            key = "daemon-$safeName",
+            backend = backend,
+            args = args,
+            stateDir = stateDir,
+            pidFile = pidFile,
+            logFile = logFile,
+            logTag = "Daemon"
         )
+        return res
     }
 
     suspend fun stopCustomDaemon(backend: ResolvedBackend, settings: AppSettings, name: String): CommandResult {
         val safeName = name.lowercase().replace(Regex("[^a-z0-9_-]"), "").take(24)
         val pidFile = "${stateDirFor(backend)}/daemons/$safeName.pid"
-        val escPid = CommandRunner.shellEscape(pidFile)
-        return commandRunner.run(
-            command = listOf("sh", "-c", "if [ -f $escPid ]; then P=\$(cat $escPid 2>/dev/null); kill -TERM -\$P \$P 2>/dev/null || kill \$P 2>/dev/null || true; rm -f $escPid; fi"),
-            asRoot = backend == ResolvedBackend.ROOT,
-            timeoutSeconds = 10L
-        )
+        return stopManagedProcess("daemon-$safeName", backend, pidFile)
     }
 
     suspend fun listCustomDaemons(backend: ResolvedBackend): List<CustomDaemonInfo> {

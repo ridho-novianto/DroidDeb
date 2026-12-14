@@ -46,6 +46,7 @@ import com.droiddeb.app.core.CopyrightInfo
 import com.droiddeb.app.core.DroidDebUiState
 import com.droiddeb.app.core.NavSection
 import com.droiddeb.app.ui.DroidDebViewModel
+import com.droiddeb.app.ui.components.DroidDebBrandLogo
 import com.droiddeb.app.ui.screens.ContainersRootfsScreen
 import com.droiddeb.app.ui.screens.DesktopCodingScreen
 import com.droiddeb.app.ui.screens.OverviewScreen
@@ -129,20 +130,7 @@ private fun ExecutiveSidebar(
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(DroidDebShapes.Control)
-                    .background(DroidDebColors.DebianCrimson),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "D",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = DroidDebColors.TextPrimary
-                )
-            }
+            DroidDebBrandLogo(size = 32.dp)
             Spacer(Modifier.width(10.dp))
             Column {
                 Text(text = "DroidDeb", style = MaterialTheme.typography.titleMedium)

@@ -65,6 +65,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.droiddeb.app.DroidDebApp
 import com.droiddeb.app.core.DesktopEnvironment
+import com.droiddeb.app.ui.components.DroidDebBrandLogo
 import com.droiddeb.app.ui.theme.DroidDebColors
 import com.droiddeb.app.ui.theme.DroidDebShapes
 import com.droiddeb.app.ui.theme.DroidDebTheme
@@ -381,7 +382,7 @@ private fun PortableDesktopScreen(
                     .clip(DroidDebShapes.Control)
                     .background(
                         if (menuExpanded) DroidDebColors.DebianCrimson
-                        else DroidDebColors.SurfaceCard.copy(alpha = 0.72f)
+                        else DroidDebColors.SurfaceCard.copy(alpha = 0.78f)
                     )
                     .border(
                         1.dp,
@@ -389,15 +390,20 @@ private fun PortableDesktopScreen(
                         DroidDebShapes.Control
                     )
                     .clickable { menuExpanded = !menuExpanded }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                    .padding(4.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (menuExpanded) "×" else "DD",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = DroidDebColors.TextPrimary
-                )
+                if (menuExpanded) {
+                    Text(
+                        text = "×",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = DroidDebColors.TextPrimary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                } else {
+                    DroidDebBrandLogo(size = 24.dp)
+                }
             }
         }
     }
