@@ -63,21 +63,17 @@ fun DesktopCodingScreen(
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         StatusBanner(
-            message = if (state.x11SocketDetected) {
-                "Termux:X11 Socket Active! XFCE4/LXQt & VS Code render directly onto your Android screen (${state.settings.x11Display})."
-            } else {
-                "Dual Display Ready: Uses Termux:X11 (:0) directly when open, OR automatically launches Built-in VNC (:5901) + Web Display (:6080) so Desktop GUI always works!"
-            },
+            message = "Portable Linux PC on Your Phone Screen: XFCE4 / LXQt & VS Code render FULLSCREEN directly inside DroidDeb (NO browser, works on BOTH Root & Non-Root!) with full Bluetooth & USB OTG Wireless Keyboard + Mouse support.",
             health = if (state.desktopGuiRunning || state.x11SocketDetected) ServiceHealth.RUNNING else ServiceHealth.WARNING
         )
 
         // 1. Desktop Environment Controller (XFCE4 / LXQt)
         CrimsonCard(
-            title = "Lightweight Desktop GUI (XFCE4 / LXQt)",
-            subtitle = "Auto-installs on first launch • Runs as '${state.settings.containerUser}'",
+            title = "Portable Phone Desktop GUI (XFCE4 / LXQt)",
+            subtitle = "Runs directly inside DroidDeb fullscreen • Wireless KB/Mouse ready (Root & Non-Root)",
             trailing = {
                 StatusBadge(
-                    label = if (state.desktopGuiRunning) "RUNNING" else if (state.x11SocketDetected) "X11 READY" else "VNC READY",
+                    label = if (state.desktopGuiRunning) "ACTIVE" else "READY",
                     color = if (state.desktopGuiRunning) DroidDebColors.StatusHealthy else DroidDebColors.DebianCrimsonBright
                 )
             }
@@ -123,9 +119,10 @@ fun DesktopCodingScreen(
 
             Spacer(Modifier.height(10.dp))
             KeyValueRow(
-                key = "Display Output",
-                value = if (state.x11SocketDetected) "Termux:X11 (${state.settings.x11Display})" else "Built-in VNC :5901 / Web :6080"
+                key = "Phone Display Engine",
+                value = if (state.x11SocketDetected) "Termux:X11 Direct (${state.settings.x11Display})" else "DroidDeb Fullscreen Native Display"
             )
+            KeyValueRow(key = "Wireless KB & Mouse", value = "Bluetooth & USB OTG supported (Right-Click + Esc)")
             KeyValueRow(key = "Session PID", value = state.desktopGuiPid?.toString() ?: "Stopped")
 
             Spacer(Modifier.height(12.dp))
@@ -158,14 +155,14 @@ fun DesktopCodingScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CrimsonSecondaryButton(
-                    text = "Open Termux:X11",
-                    onClick = onOpenTermuxX11,
+                    text = "Open Phone Screen",
+                    onClick = onOpenBuiltInWebDesktop,
                     icon = Icons.Outlined.DesktopWindows,
                     modifier = Modifier.weight(1f)
                 )
                 CrimsonSecondaryButton(
-                    text = "Open Display (:6080)",
-                    onClick = onOpenBuiltInWebDesktop,
+                    text = "Termux:X11 (Optional)",
+                    onClick = onOpenTermuxX11,
                     icon = Icons.Outlined.OpenInBrowser,
                     modifier = Modifier.weight(1f)
                 )

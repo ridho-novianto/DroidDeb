@@ -403,6 +403,32 @@ class ContainerEngine(
     private fun stateDirFor(backend: ResolvedBackend): String =
         if (backend == ResolvedBackend.ROOT) "/data/local/droiddeb/run" else stateDirNonRoot.absolutePath
 
+    private fun buildNonRootHostEnv(): Map<String, String> {
+        val libDir = context.applicationInfo.nativeLibraryDir
+        return buildMap {
+            put("PROOT_TMP_DIR", context.cacheDir.absolutePath)
+            put("PROOT_NO_SECCOMP", "1")
+            put("LD_LIBRARY_PATH", libDir)
+            val loader = File(libDir, "libproot_loader.so")
+            if (loader.exists()) put("PROOT_LOADER", loader.absolutePath)
+            val loader32 = File(libDir, "libproot_loader32.so")
+            if (loader32.exists()) put("PROOT_LOADER_32", loader32.absolutePath)
+        }
+    }
+
+    private suspend fun runContainerCommand(
+        backend: ResolvedBackend,
+        args: List<String>,
+        timeoutSeconds: Long = 45L,
+        logTag: String? = null
+    ): CommandResult = commandRunner.run(
+        command = args,
+        env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
+        asRoot = backend == ResolvedBackend.ROOT,
+        timeoutSeconds = timeoutSeconds,
+        logTag = logTag
+    )
+
     private suspend fun runProvisioner(
         backend: ResolvedBackend,
         settings: AppSettings,
@@ -424,9 +450,9 @@ class ContainerEngine(
         val args = buildContainerExecArgs(backend, settings, "root", null, inner).getOrElse { err ->
             return CommandResult(1, "", err.message ?: "Cannot build container command")
         }
-        return commandRunner.run(
-            command = args,
-            asRoot = backend == ResolvedBackend.ROOT,
+        return runContainerCommand(
+            backend = backend,
+            args = args,
             timeoutSeconds = timeoutSeconds,
             logTag = logTag
         )
@@ -507,6 +533,7 @@ class ContainerEngine(
         logStore.info("MobileServer", "Starting sshd via ${backend.cliValue} on port $port...")
         val res = commandRunner.run(
             command = listOf("sh", "-c", launchScript),
+            env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
             asRoot = backend == ResolvedBackend.ROOT,
             timeoutSeconds = 20L,
             logTag = "MobileServer"
@@ -626,6 +653,7 @@ class ContainerEngine(
         logStore.info("DesktopGUI", "Launching ${de.label} (${if (x11Dir != null) "Android X11 ${settings.x11Display}" else "Built-in VNC :5901 / Web :6080"})...")
         val res = commandRunner.run(
             command = listOf("sh", "-c", launchScript),
+            env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
             asRoot = backend == ResolvedBackend.ROOT,
             timeoutSeconds = 20L,
             logTag = "DesktopGUI"
@@ -695,9 +723,9 @@ class ContainerEngine(
         val args = buildContainerExecArgs(backend, settings, settings.containerUser, targetDisplay, inner).getOrElse { err ->
             return CommandResult(1, "", err.message ?: "Error")
         }
-        return commandRunner.run(
-            command = args,
-            asRoot = backend == ResolvedBackend.ROOT,
+        return runContainerCommand(
+            backend = backend,
+            args = args,
             timeoutSeconds = 20L,
             logTag = "DesktopGUI"
         )
@@ -717,15 +745,16 @@ class ContainerEngine(
             ShellTarget.ANDROID_HOST -> {
                 commandRunner.run(
                     command = listOf("sh", "-c", trimmed),
+                    env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
                     asRoot = backend == ResolvedBackend.ROOT,
-                    timeoutSeconds = 30L
+                    timeoutSeconds = 60L
                 )
             }
             ShellTarget.CONTAINER_ROOT -> {
                 val args = buildContainerExecArgs(backend, settings, "root", null, trimmed).getOrElse { err ->
                     return CommandResult(1, "", err.message ?: "Container exec error")
                 }
-                commandRunner.run(command = args, asRoot = backend == ResolvedBackend.ROOT, timeoutSeconds = 45L)
+                runContainerCommand(backend = backend, args = args, timeoutSeconds = 90L)
             }
             ShellTarget.CONTAINER_USER -> {
                 val rootfsKey = settings.effectiveRootfsPath(backend, settings.debianSuite)
@@ -735,9 +764,182 @@ class ContainerEngine(
                 val args = buildContainerExecArgs(backend, settings, settings.containerUser, null, trimmed).getOrElse { err ->
                     return CommandResult(1, "", err.message ?: "Container exec error")
                 }
-                commandRunner.run(command = args, asRoot = backend == ResolvedBackend.ROOT, timeoutSeconds = 45L)
+                runContainerCommand(backend = backend, args = args, timeoutSeconds = 90L)
             }
         }
+    }
+
+    // --- Unrestricted PC Web Dashboard Helpers: File Manager, Custom Daemons & Container Tailscale ---
+
+    data class ContainerFileEntry(
+        val name: String,
+        val path: String,
+        val isDir: Boolean,
+        val sizeBytes: Long,
+        val mode: String
+    )
+
+    data class CustomDaemonInfo(
+        val name: String,
+        val command: String,
+        val pid: Int?,
+        val running: Boolean
+    )
+
+    suspend fun listContainerDirectory(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        containerPath: String
+    ): Result<List<ContainerFileEntry>> {
+        val clean = sanitizeContainerPath(containerPath)
+        val esc = CommandRunner.shellEscape(clean)
+        val inner = "cd $esc 2>/dev/null || exit 1; " +
+            "for f in .* *; do " +
+            "[ \"\$f\" = '.' ] || [ \"\$f\" = '..' ] || [ ! -e \"\$f\" ] && continue; " +
+            "t=f; [ -d \"\$f\" ] && t=d; " +
+            "sz=\$(stat -c '%s' \"\$f\" 2>/dev/null || echo 0); " +
+            "md=\$(stat -c '%A' \"\$f\" 2>/dev/null || echo '---------'); " +
+            "printf '%s\t%s\t%s\t%s\n' \"\$t\" \"\$sz\" \"\$md\" \"\$f\"; " +
+            "done"
+        val args = buildContainerExecArgs(backend, settings, "root", null, inner).getOrElse { return Result.failure(it) }
+        val res = runContainerCommand(backend, args, timeoutSeconds = 12L)
+        if (!res.isSuccess) return Result.failure(IllegalStateException(res.stderr.ifBlank { "Cannot open directory $clean" }))
+
+        val entries = res.stdout.lines().mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size < 4) return@mapNotNull null
+            val isDir = parts[0] == "d"
+            val sz = parts[1].toLongOrNull() ?: 0L
+            val mode = parts[2]
+            val name = parts[3]
+            val full = if (clean == "/") "/$name" else "$clean/$name"
+            ContainerFileEntry(name = name, path = full, isDir = isDir, sizeBytes = sz, mode = mode)
+        }.sortedWith(compareByDescending<ContainerFileEntry> { it.isDir }.thenBy { it.name.lowercase() })
+
+        return Result.success(entries)
+    }
+
+    suspend fun readContainerTextFile(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        containerPath: String
+    ): Result<String> {
+        val clean = sanitizeContainerPath(containerPath)
+        val esc = CommandRunner.shellEscape(clean)
+        val inner = "[ -f $esc ] && head -c 262144 $esc || { echo 'Not a readable file' >&2; exit 1; }"
+        val args = buildContainerExecArgs(backend, settings, "root", null, inner).getOrElse { return Result.failure(it) }
+        val res = runContainerCommand(backend, args, timeoutSeconds = 12L)
+        return if (res.isSuccess) Result.success(res.stdout) else Result.failure(IllegalStateException(res.stderr.ifBlank { "Read failed" }))
+    }
+
+    suspend fun writeContainerTextFile(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        containerPath: String,
+        content: String
+    ): Result<String> {
+        val clean = sanitizeContainerPath(containerPath)
+        val b64 = android.util.Base64.encodeToString(content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val esc = CommandRunner.shellEscape(clean)
+        val inner = "mkdir -p \"\$(dirname $esc)\" && printf '%s' '$b64' | base64 -d > $esc"
+        val args = buildContainerExecArgs(backend, settings, "root", null, inner).getOrElse { return Result.failure(it) }
+        val res = runContainerCommand(backend, args, timeoutSeconds = 12L)
+        return if (res.isSuccess) {
+            logStore.info("FileManager", "Saved $clean (${content.length} chars)")
+            Result.success("Saved $clean")
+        } else {
+            Result.failure(IllegalStateException(res.stderr.ifBlank { "Write failed" }))
+        }
+    }
+
+    suspend fun startCustomDaemon(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        name: String,
+        command: String
+    ): CommandResult {
+        val safeName = name.lowercase().replace(Regex("[^a-z0-9_-]"), "").take(24).ifBlank { "service" }
+        val stateDir = "${stateDirFor(backend)}/daemons"
+        val pidFile = "$stateDir/$safeName.pid"
+        val cmdFile = "$stateDir/$safeName.cmd"
+        val logFile = "$stateDir/$safeName.log"
+
+        stopCustomDaemon(backend, settings, safeName)
+        val args = buildContainerExecArgs(backend, settings, "root", null, command).getOrElse {
+            return CommandResult(1, "", it.message ?: "Error")
+        }
+        val escapedArgs = args.joinToString(" ") { CommandRunner.shellEscape(it) }
+        val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
+            "printf '%s' ${CommandRunner.shellEscape(command)} > ${CommandRunner.shellEscape(cmdFile)} && " +
+            "nohup $escapedArgs >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
+            "echo \$! > ${CommandRunner.shellEscape(pidFile)}"
+        logStore.info("Daemon", "Starting custom daemon '$safeName': $command")
+        return commandRunner.run(
+            command = listOf("sh", "-c", launchScript),
+            env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
+            asRoot = backend == ResolvedBackend.ROOT,
+            timeoutSeconds = 15L
+        )
+    }
+
+    suspend fun stopCustomDaemon(backend: ResolvedBackend, settings: AppSettings, name: String): CommandResult {
+        val safeName = name.lowercase().replace(Regex("[^a-z0-9_-]"), "").take(24)
+        val pidFile = "${stateDirFor(backend)}/daemons/$safeName.pid"
+        val escPid = CommandRunner.shellEscape(pidFile)
+        return commandRunner.run(
+            command = listOf("sh", "-c", "if [ -f $escPid ]; then P=\$(cat $escPid 2>/dev/null); kill -TERM -\$P \$P 2>/dev/null || kill \$P 2>/dev/null || true; rm -f $escPid; fi"),
+            asRoot = backend == ResolvedBackend.ROOT,
+            timeoutSeconds = 10L
+        )
+    }
+
+    suspend fun listCustomDaemons(backend: ResolvedBackend): List<CustomDaemonInfo> {
+        val stateDir = "${stateDirFor(backend)}/daemons"
+        val escDir = CommandRunner.shellEscape(stateDir)
+        val res = commandRunner.run(
+            command = listOf(
+                "sh", "-c",
+                "[ -d $escDir ] || exit 0; " +
+                    "for f in $escDir/*.cmd; do " +
+                    "[ -f \"\$f\" ] || continue; " +
+                    "n=\$(basename \"\$f\" .cmd); " +
+                    "c=\$(cat \"\$f\" 2>/dev/null | tr '\\n' ' '); " +
+                    "p=''; if [ -f \"$escDir/\$n.pid\" ]; then cand=\$(cat \"$escDir/\$n.pid\" 2>/dev/null); kill -0 \"\$cand\" 2>/dev/null && p=\"\$cand\"; fi; " +
+                    "printf '%s\t%s\t%s\n' \"\$n\" \"\$p\" \"\$c\"; " +
+                    "done"
+            ),
+            asRoot = backend == ResolvedBackend.ROOT,
+            timeoutSeconds = 6L
+        )
+        return res.stdout.lines().mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size < 3) return@mapNotNull null
+            val pid = parts[1].toIntOrNull()
+            CustomDaemonInfo(name = parts[0], command = parts[2], pid = pid, running = pid != null)
+        }
+    }
+
+    suspend fun startTailscaleInContainer(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        authKey: String = ""
+    ): CommandResult {
+        val upCmd = if (authKey.isNotBlank()) {
+            "tailscale up --authkey=${CommandRunner.shellEscape(authKey)}"
+        } else {
+            "tailscale up"
+        }
+        val cmd = "command -v tailscaled >/dev/null 2>&1 || (curl -fsSL https://tailscale.com/install.sh | sh); " +
+            "mkdir -p /var/lib/tailscale /var/run/tailscale; " +
+            "pgrep tailscaled >/dev/null 2>&1 || (tailscaled --tun=userspace-networking --socks5-server=localhost:1055 --statedir=/var/lib/tailscale >/tmp/tailscaled.log 2>&1 &); " +
+            "sleep 2; $upCmd"
+        return startCustomDaemon(backend, settings, "tailscale", cmd)
+    }
+
+    private fun sanitizeContainerPath(raw: String): String {
+        val trimmed = raw.trim().ifBlank { "/" }
+        val normalized = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+        return normalized.replace(Regex("/+"), "/")
     }
 
     suspend fun runDoctorDiagnostics(

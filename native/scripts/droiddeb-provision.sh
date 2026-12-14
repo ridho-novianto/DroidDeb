@@ -453,15 +453,17 @@ else
         exit 2
     fi
     rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 2>/dev/null || true
-    Xtigervnc :1 -geometry 1280x720 -depth 24 -SecurityTypes None -localhost no >/tmp/droiddeb-xvnc.log 2>&1 &
+    # Bound strictly to 127.0.0.1 loopback so the desktop renders directly inside
+    # DroidDeb's native Android fullscreen display (not exposed to external PC browsers).
+    Xtigervnc :1 -geometry 1280x720 -depth 24 -SecurityTypes None -localhost yes -rfbport 5901 >/tmp/droiddeb-xvnc.log 2>&1 &
     VNC_PID=$!
     sleep 1
     export DISPLAY=":1"
-    echo "[droiddeb-start-gui] Started built-in Xtigervnc on DISPLAY=:1 (VNC port 5901)"
+    echo "[droiddeb-start-gui] Started local loopback display engine on DISPLAY=:1 (127.0.0.1:5901)"
     if command -v websockify >/dev/null 2>&1 && [[ -d /usr/share/novnc ]]; then
-        websockify --web=/usr/share/novnc 6080 127.0.0.1:5901 >/tmp/droiddeb-novnc.log 2>&1 &
+        websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901 >/tmp/droiddeb-novnc.log 2>&1 &
         NOVNC_PID=$!
-        echo "[droiddeb-start-gui] Started noVNC display server on http://127.0.0.1:6080/vnc.html?autoconnect=1"
+        echo "[droiddeb-start-gui] Local Android display bridge ready on 127.0.0.1:6080"
     fi
 fi
 

@@ -52,6 +52,71 @@ jobs:
             file "$bin"
           done
 
+      - name: Bundle Multi-ABI PRoot binaries for standalone Non-Root support
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends curl dpkg-dev patchelf xz-utils
+          BASE_URL="https://packages.termux.dev/apt/termux-main"
+          declare -A ARCH_MAP=(
+            ["arm64-v8a"]="aarch64"
+            ["armeabi-v7a"]="arm"
+            ["x86_64"]="x86_64"
+            ["x86"]="i686"
+          )
+
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            tarch="${ARCH_MAP[$abi]}"
+            echo "=== Bundling PRoot for ${abi} (Termux ${tarch}) ==="
+            tmp="/tmp/proot-${abi}"
+            rm -rf "$tmp" && mkdir -p "$tmp"
+            curl -fsSL "${BASE_URL}/dists/stable/main/binary-${tarch}/Packages" -o "${tmp}/Packages"
+
+            for pkg in proot libtalloc libandroid-shmem; do
+              fname="$(awk -v p="$pkg" '
+                $0 == "Package: " p { in_pkg=1; next }
+                /^$/ { in_pkg=0 }
+                in_pkg && /^Filename: / { print $2; exit }
+              ' "${tmp}/Packages")"
+              if [[ -n "$fname" ]]; then
+                curl -fsSL "${BASE_URL}/${fname}" -o "${tmp}/${pkg}.deb"
+                dpkg-deb -x "${tmp}/${pkg}.deb" "${tmp}/root"
+              fi
+            done
+
+            usr="${tmp}/root/data/data/com.termux/files/usr"
+            dest="app/src/main/jniLibs/${abi}"
+            mkdir -p "$dest"
+
+            cp "${usr}/bin/proot" "${dest}/libproot.so"
+            chmod 0755 "${dest}/libproot.so"
+
+            if [[ -f "${usr}/libexec/proot/loader" ]]; then
+              cp "${usr}/libexec/proot/loader" "${dest}/libproot_loader.so"
+              chmod 0755 "${dest}/libproot_loader.so"
+            fi
+            if [[ -f "${usr}/libexec/proot/loader32" ]]; then
+              cp "${usr}/libexec/proot/loader32" "${dest}/libproot_loader32.so"
+              chmod 0755 "${dest}/libproot_loader32.so"
+            fi
+
+            talloc_so="$(find "${usr}/lib" -maxdepth 1 -name 'libtalloc.so*' -type f | head -n 1 || true)"
+            if [[ -n "$talloc_so" ]]; then
+              cp "$talloc_so" "${dest}/libtalloc.so"
+              chmod 0755 "${dest}/libtalloc.so"
+              patchelf --set-soname libtalloc.so "${dest}/libtalloc.so" || true
+              patchelf --replace-needed libtalloc.so.2 libtalloc.so "${dest}/libproot.so" || true
+            fi
+
+            shmem_so="$(find "${usr}/lib" -maxdepth 1 -name 'libandroid-shmem.so*' -type f | head -n 1 || true)"
+            if [[ -n "$shmem_so" ]]; then
+              cp "$shmem_so" "${dest}/libandroid-shmem.so"
+              chmod 0755 "${dest}/libandroid-shmem.so"
+            fi
+
+            patchelf --set-rpath '$ORIGIN' "${dest}/libproot.so" || true
+            ls -lh "${dest}/"
+          done
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:

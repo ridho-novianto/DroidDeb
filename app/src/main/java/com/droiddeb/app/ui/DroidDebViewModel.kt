@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -55,6 +56,9 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
 
     private val _uiState = MutableStateFlow(DroidDebUiState(settings = settingsRepo.settings.value))
     val uiState: StateFlow<DroidDebUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    private var cachedCustomDaemons: List<com.droiddeb.app.core.ContainerEngine.CustomDaemonInfo> = emptyList()
 
     @Volatile
     private var launchAutoStartHandled = false
@@ -157,6 +161,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             val launcherOk = engine.isLauncherBinaryReady()
             val backend = engine.resolveBackend(currentSettings.executionMode, suOk)
             val snapshot = engine.inspectRuntimeSnapshot(backend, currentSettings)
+            cachedCustomDaemons = engine.listCustomDaemons(backend)
             val sshPid = DroidDebForegroundService.sshdPid.value ?: snapshot.sshdPid
             val guiPid = snapshot.desktopGuiPid
             val x11Ready = engine.detectX11SocketDirectory() != null
@@ -407,25 +412,46 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         logStore.info("DesktopGUI", "Updated local Android X11 DISPLAY=$cleanDisplay, PULSE_SERVER=$cleanPulse")
     }
 
-    fun startDesktopGui(de: DesktopEnvironment = _uiState.value.settings.desktopEnvironment) {
+    fun startDesktopGui(
+        de: DesktopEnvironment = _uiState.value.settings.desktopEnvironment,
+        openOnPhoneScreen: Boolean = true
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
             val state = _uiState.value
             val (res, pid) = engine.startDesktopGui(state.resolvedBackend, state.settings, de)
+            val running = pid != null
             if (!res.isSuccess) {
                 logStore.error("DesktopGUI", "Failed to start ${de.label}: ${res.stderr}")
-            } else if (pid == null) {
-                logStore.warn("DesktopGUI", "${de.label} exited immediately; open Termux:X11 and/or install the desktop")
+            } else if (!running) {
+                logStore.warn("DesktopGUI", "${de.label} exited immediately; tap Install / Repair Desktop")
             }
             _uiState.update {
                 it.copy(
-                    desktopGuiRunning = pid != null,
+                    desktopGuiRunning = running,
                     desktopGuiPid = pid,
                     isBusy = false
                 )
             }
             rebuildDerivedLists()
+
+            if (running && openOnPhoneScreen) {
+                if (engine.detectX11SocketDirectory() != null && hardwareMonitor.launchAppPackage("com.termux.x11")) {
+                    logStore.info("DesktopGUI", "Opened Termux:X11 direct Android X11 display")
+                } else {
+                    logStore.info("DesktopGUI", "Opening fullscreen portable DesktopDisplayActivity on phone screen")
+                    DesktopDisplayActivity.launch(appContext, de.cliValue.uppercase())
+                }
+            }
         }
+    }
+
+    fun openPortablePhoneDesktop() {
+        val state = _uiState.value
+        if (state.x11SocketDetected && hardwareMonitor.launchAppPackage("com.termux.x11")) {
+            return
+        }
+        DesktopDisplayActivity.launch(appContext, state.settings.desktopEnvironment.cliValue.uppercase())
     }
 
     fun installDesktopEnvironment(de: DesktopEnvironment = _uiState.value.settings.desktopEnvironment) {
@@ -739,6 +765,9 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         val usbJson = s.hardware.usbDevices.joinToString(",") { dev ->
             """{"name":"${EmbeddedWebControlServer.jsonEscape(dev.displayName)}","vid":${dev.vendorId},"pid":${dev.productId},"granted":${dev.hasPermission}}"""
         }
+        val daemonsJson = cachedCustomDaemons.joinToString(",") { d ->
+            """{"name":"${EmbeddedWebControlServer.jsonEscape(d.name)}","command":"${EmbeddedWebControlServer.jsonEscape(d.command)}","pid":${d.pid ?: "null"},"running":${d.running}}"""
+        }
         return """
             {
               "product": "${EmbeddedWebControlServer.jsonEscape(CopyrightInfo.PRODUCT_NAME)}",
@@ -760,11 +789,15 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
               "usbHostSupported": ${s.hardware.usbHostSupported},
               "usbTetheringIp": $usbIp,
               "usbDevices": [$usbJson],
+              "customDaemons": [$daemonsJson],
               "bluetoothEnabled": ${s.hardware.bluetoothEnabled},
               "pairedBluetoothCount": ${s.hardware.pairedBluetoothDevices.size},
               "hostname": "${EmbeddedWebControlServer.jsonEscape(s.network.hostname)}",
               "containerUser": "${EmbeddedWebControlServer.jsonEscape(s.settings.containerUser)}",
               "sshPort": $sshPort,
+              "rootSshPort": ${s.settings.rootSshPort},
+              "nonRootSshPort": ${s.settings.nonRootSshPort},
+              "pulseServer": "${EmbeddedWebControlServer.jsonEscape(s.settings.pulseServer)}",
               "webControlPort": ${s.settings.webControlPort},
               "sshdRunning": ${s.sshdRunning},
               "sshdPid": ${s.sshdPid ?: "null"},
@@ -833,17 +866,25 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             stopMobileServer()
             true to "Mobile Server stopped."
         }
+        "server_restart" -> {
+            DroidDebForegroundService.restartServer(appContext)
+            true to "Mobile Server restarting..."
+        }
         "gui_start_xfce4" -> {
-            startDesktopGui(DesktopEnvironment.XFCE4)
-            true to "XFCE4 launch dispatched to local Android X11 (${_uiState.value.settings.x11Display})."
+            startDesktopGui(DesktopEnvironment.XFCE4, openOnPhoneScreen = true)
+            true to "XFCE4 launched directly on the Android phone screen."
         }
         "gui_start_lxqt" -> {
-            startDesktopGui(DesktopEnvironment.LXQT)
-            true to "LXQt launch dispatched to local Android X11 (${_uiState.value.settings.x11Display})."
+            startDesktopGui(DesktopEnvironment.LXQT, openOnPhoneScreen = true)
+            true to "LXQt launched directly on the Android phone screen."
         }
         "gui_stop" -> {
             stopDesktopGui()
-            true to "Android X11 Desktop stopped."
+            true to "Phone Desktop GUI stopped."
+        }
+        "clear_logs" -> {
+            clearLogs()
+            true to "Runtime logs cleared."
         }
         "install_bookworm" -> {
             downloadAndInstallDebian("bookworm")
@@ -936,8 +977,132 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                     true to "Web Dashboard password updated."
                 }
             }
-            else -> false to "Unknown or disallowed action: $action"
+            action.startsWith("daemon_stop:") -> {
+                val name = action.removePrefix("daemon_stop:").trim()
+                val s = _uiState.value
+                engine.stopCustomDaemon(s.resolvedBackend, s.settings, name)
+                cachedCustomDaemons = engine.listCustomDaemons(s.resolvedBackend)
+                true to "Stopped custom daemon '$name'."
+            }
+            action.startsWith("tailscale_container_up:") -> {
+                val key = action.removePrefix("tailscale_container_up:").trim()
+                val s = _uiState.value
+                engine.startTailscaleInContainer(s.resolvedBackend, s.settings, key)
+                cachedCustomDaemons = engine.listCustomDaemons(s.resolvedBackend)
+                true to "Container Tailscale userspace started (check logs for login URL if no auth key was given)."
+            }
+            else -> false to "Unknown action: $action"
         }
+    }
+
+    override suspend fun handleExec(target: String, command: String): String {
+        val s = _uiState.value
+        val shellTarget = when (target.lowercase()) {
+            "container_user", "droiddeb" -> ShellTarget.CONTAINER_USER
+            "android_host", "host" -> ShellTarget.ANDROID_HOST
+            else -> ShellTarget.CONTAINER_ROOT
+        }
+        val res = engine.runQuickShellCommand(shellTarget, command, s.resolvedBackend, s.settings)
+        return """{"exitCode":${res.exitCode},"stdout":"${EmbeddedWebControlServer.jsonEscape(res.stdout)}","stderr":"${EmbeddedWebControlServer.jsonEscape(res.stderr)}"}"""
+    }
+
+    override suspend fun handleStartDaemon(name: String, command: String): Pair<Boolean, String> {
+        if (name.isBlank() || command.isBlank()) return false to "Daemon name and command are required."
+        val s = _uiState.value
+        val res = engine.startCustomDaemon(s.resolvedBackend, s.settings, name, command)
+        cachedCustomDaemons = engine.listCustomDaemons(s.resolvedBackend)
+        return if (res.isSuccess) true to "Custom daemon '$name' started." else false to res.stderr.ifBlank { "Failed to start daemon." }
+    }
+
+    override suspend fun handleUpdateSettings(jsonBody: String): Pair<Boolean, String> {
+        return try {
+            val obj = JSONObject(jsonBody)
+            val prevWebPort = _uiState.value.settings.webControlPort
+            var sshChanged = false
+
+            settingsRepo.update { cur ->
+                val nextMode = obj.optString("executionMode", "").takeIf { it.isNotBlank() }?.let { ExecutionMode.fromCli(it) } ?: cur.executionMode
+                val nextSuite = obj.optString("debianSuite", "").takeIf { it == "bookworm" || it == "trixie" } ?: cur.debianSuite
+                val nextRootPort = obj.optInt("rootSshPort", cur.rootSshPort).coerceIn(1, 65535)
+                val nextNonRootPort = obj.optInt("nonRootSshPort", cur.nonRootSshPort).coerceIn(1024, 65535)
+                val nextSshPass = obj.optString("sshPassword", "").trim().takeIf { it.isNotEmpty() && !it.contains(':') } ?: cur.sshPassword
+                val nextRootLogin = if (obj.has("rootSshLogin")) obj.optBoolean("rootSshLogin", cur.rootSshLogin) else cur.rootSshLogin
+                val nextWebPort = obj.optInt("webControlPort", cur.webControlPort).coerceIn(1024, 65535)
+                val nextWebPass = obj.optString("webControlPassword", "").trim().takeIf { it.length >= 4 } ?: cur.webControlToken
+                val nextAutoStart = if (obj.has("autoStartOnBoot")) obj.optBoolean("autoStartOnBoot", cur.autoStartOnBoot) else cur.autoStartOnBoot
+                val nextWakeLock = if (obj.has("wakeLockEnabled")) obj.optBoolean("wakeLockEnabled", cur.wakeLockEnabled) else cur.wakeLockEnabled
+                val nextDe = obj.optString("desktopEnvironment", "").takeIf { it.isNotBlank() }?.let { DesktopEnvironment.fromCli(it) } ?: cur.desktopEnvironment
+                val nextPulse = obj.optString("pulseServer", "").trim().ifBlank { cur.pulseServer }
+
+                if (nextRootPort != cur.rootSshPort || nextNonRootPort != cur.nonRootSshPort || nextSshPass != cur.sshPassword || nextRootLogin != cur.rootSshLogin) {
+                    sshChanged = true
+                }
+                cur.copy(
+                    executionMode = nextMode,
+                    debianSuite = nextSuite,
+                    rootSshPort = nextRootPort,
+                    nonRootSshPort = nextNonRootPort,
+                    sshPassword = nextSshPass,
+                    rootSshLogin = nextRootLogin,
+                    webControlPort = nextWebPort,
+                    webControlToken = nextWebPass,
+                    autoStartOnBoot = nextAutoStart,
+                    wakeLockEnabled = nextWakeLock,
+                    desktopEnvironment = nextDe,
+                    pulseServer = nextPulse
+                )
+            }
+
+            val updated = settingsRepo.settings.value
+            DroidDebForegroundService.updateWakeLock(appContext, updated.wakeLockEnabled)
+            if (sshChanged) restartMobileServerIfRunning("Settings changed from PC Web Console")
+            if (updated.webControlPort != prevWebPort && webServer.isRunning.value) {
+                webServer.stop()
+                webServer.start(updated.webControlPort)
+            }
+            refreshAll(runDoctor = true)
+            true to "All settings saved and applied."
+        } catch (e: Exception) {
+            false to "Invalid settings payload: ${e.message}"
+        }
+    }
+
+    override suspend fun handleListFiles(path: String): String {
+        val s = _uiState.value
+        val result = engine.listContainerDirectory(s.resolvedBackend, s.settings, path)
+        return result.fold(
+            onSuccess = { entries ->
+                val items = entries.joinToString(",") { e ->
+                    """{"name":"${EmbeddedWebControlServer.jsonEscape(e.name)}","path":"${EmbeddedWebControlServer.jsonEscape(e.path)}","isDir":${e.isDir},"sizeBytes":${e.sizeBytes},"mode":"${EmbeddedWebControlServer.jsonEscape(e.mode)}"}"""
+                }
+                """{"path":"${EmbeddedWebControlServer.jsonEscape(path)}","entries":[$items]}"""
+            },
+            onFailure = { err ->
+                """{"error":"${EmbeddedWebControlServer.jsonEscape(err.message ?: "List failed")}"}"""
+            }
+        )
+    }
+
+    override suspend fun handleReadFile(path: String): String {
+        val s = _uiState.value
+        val result = engine.readContainerTextFile(s.resolvedBackend, s.settings, path)
+        return result.fold(
+            onSuccess = { content ->
+                """{"path":"${EmbeddedWebControlServer.jsonEscape(path)}","content":"${EmbeddedWebControlServer.jsonEscape(content)}"}"""
+            },
+            onFailure = { err ->
+                """{"error":"${EmbeddedWebControlServer.jsonEscape(err.message ?: "Read failed")}"}"""
+            }
+        )
+    }
+
+    override suspend fun handleWriteFile(path: String, content: String): Pair<Boolean, String> {
+        val s = _uiState.value
+        val result = engine.writeContainerTextFile(s.resolvedBackend, s.settings, path, content)
+        return result.fold(
+            onSuccess = { msg -> true to msg },
+            onFailure = { err -> false to (err.message ?: "Write failed") }
+        )
     }
 
     override fun onCleared() {

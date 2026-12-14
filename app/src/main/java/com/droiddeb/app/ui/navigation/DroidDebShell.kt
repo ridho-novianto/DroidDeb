@@ -352,7 +352,7 @@ private fun MainContentPane(
                     onInstallVsCode = { viewModel.installVsCode() },
                     onLaunchVsCode = { viewModel.launchVsCodeLocalAndroid() },
                     onOpenTermuxX11 = { viewModel.openTermuxX11App() },
-                    onOpenBuiltInWebDesktop = { viewModel.openBuiltInWebDesktop() }
+                    onOpenBuiltInWebDesktop = { viewModel.openPortablePhoneDesktop() }
                 )
                 NavSection.QUICK_SHELL -> QuickShellScreen(
                     state = state,
