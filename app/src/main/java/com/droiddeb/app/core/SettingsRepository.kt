@@ -45,6 +45,7 @@ class SettingsRepository(context: Context) {
             desktopEnvironment = DesktopEnvironment.fromCli(
                 prefs.getString(KEY_DESKTOP_ENV, DesktopEnvironment.XFCE4.cliValue)
             ),
+            desktopUseTermuxX11 = prefs.getBoolean(KEY_DESKTOP_USE_TERMUX_X11, false),
             x11Display = prefs.getString(KEY_X11_DISPLAY, ":0") ?: ":0",
             pulseServer = prefs.getString(KEY_PULSE_SERVER, "127.0.0.1:4713") ?: "127.0.0.1:4713",
             containerUser = prefs.getString(KEY_CONTAINER_USER, "droiddeb") ?: "droiddeb",
@@ -67,6 +68,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_WEB_TOKEN, next.webControlToken)
             .putBoolean(KEY_WAKELOCK, next.wakeLockEnabled)
             .putString(KEY_DESKTOP_ENV, next.desktopEnvironment.cliValue)
+            .putBoolean(KEY_DESKTOP_USE_TERMUX_X11, next.desktopUseTermuxX11)
             .putString(KEY_X11_DISPLAY, next.x11Display)
             .putString(KEY_PULSE_SERVER, next.pulseServer)
             .putString(KEY_CONTAINER_USER, next.containerUser)
@@ -96,6 +98,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_WEB_TOKEN = "web_control_token"
         private const val KEY_WAKELOCK = "wakelock_enabled"
         private const val KEY_DESKTOP_ENV = "desktop_env"
+        private const val KEY_DESKTOP_USE_TERMUX_X11 = "desktop_use_termux_x11"
         private const val KEY_X11_DISPLAY = "x11_display"
         private const val KEY_PULSE_SERVER = "pulse_server"
         private const val KEY_CONTAINER_USER = "container_user"

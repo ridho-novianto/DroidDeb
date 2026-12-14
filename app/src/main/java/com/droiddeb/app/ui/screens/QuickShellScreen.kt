@@ -45,6 +45,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.droiddeb.app.core.DroidDebUiState
 import com.droiddeb.app.core.ShellTarget
 import com.droiddeb.app.ui.components.CrimsonCard
@@ -87,14 +88,27 @@ fun QuickShellScreen(
         )
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Target & Backend Header Card
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Shell",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = DroidDebColors.TextPrimary
+            )
+            Text(
+                text = "${state.shellTarget.label} · ${state.resolvedBackend.displayName}",
+                style = MaterialTheme.typography.bodySmall,
+                color = DroidDebColors.TextMuted
+            )
+        }
+
+        // Target & Quick Presets
         CrimsonCard(
-            title = "Interactive Quick Shell",
-            subtitle = "Execute quick commands inside Debian (${state.resolvedBackend.cliValue}) or on Android host",
+            title = "Session Target",
             trailing = {
                 StatusBadge(
-                    label = if (state.shellRunning) "RUNNING" else state.resolvedBackend.cliValue.uppercase(),
+                    label = if (state.shellRunning) "Running" else state.resolvedBackend.cliValue.uppercase(),
                     color = if (state.shellRunning) DroidDebColors.StatusWarning else DroidDebColors.StatusHealthy
                 )
             }

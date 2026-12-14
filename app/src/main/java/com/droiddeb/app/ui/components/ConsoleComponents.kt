@@ -72,19 +72,27 @@ fun CrimsonCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         if (title != null) {
-                            Text(text = title, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = DroidDebColors.TextPrimary
+                            )
                         }
                         if (subtitle != null) {
                             Spacer(Modifier.height(2.dp))
-                            Text(text = subtitle, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = DroidDebColors.TextMuted
+                            )
                         }
                     }
                     if (trailing != null) {
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(10.dp))
                         trailing()
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
             }
             content()
         }
@@ -97,41 +105,25 @@ fun StatusBanner(
     health: ServiceHealth,
     modifier: Modifier = Modifier
 ) {
-    val (dotColor, bgColor, borderColor) = when (health) {
-        ServiceHealth.RUNNING -> Triple(
-            DroidDebColors.StatusHealthy,
-            DroidDebColors.StatusHealthyFill,
-            DroidDebColors.StatusHealthy.copy(alpha = 0.45f)
-        )
-        ServiceHealth.WARNING -> Triple(
-            DroidDebColors.StatusWarning,
-            DroidDebColors.StatusWarningFill,
-            DroidDebColors.StatusWarning.copy(alpha = 0.45f)
-        )
-        ServiceHealth.ERROR -> Triple(
-            DroidDebColors.StatusError,
-            DroidDebColors.StatusErrorFill,
-            DroidDebColors.StatusError.copy(alpha = 0.55f)
-        )
-        ServiceHealth.STOPPED -> Triple(
-            DroidDebColors.DebianCrimsonBright,
-            DroidDebColors.DebianSoftFill,
-            DroidDebColors.BorderSubtle
-        )
+    val dotColor = when (health) {
+        ServiceHealth.RUNNING -> DroidDebColors.StatusHealthy
+        ServiceHealth.WARNING -> DroidDebColors.StatusWarning
+        ServiceHealth.ERROR -> DroidDebColors.StatusError
+        ServiceHealth.STOPPED -> DroidDebColors.TextMuted
     }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(DroidDebShapes.Card)
-            .background(bgColor)
-            .border(1.dp, borderColor, DroidDebShapes.Card)
+            .background(DroidDebColors.SurfaceCard)
+            .border(1.dp, DroidDebColors.BorderSubtle, DroidDebShapes.Card)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(9.dp)
+                .size(8.dp)
                 .clip(CircleShape)
                 .background(dotColor)
         )
@@ -154,7 +146,7 @@ fun StatusBadge(
         modifier = Modifier
             .clip(DroidDebShapes.Control)
             .background(fillColor)
-            .border(1.dp, color.copy(alpha = 0.45f), DroidDebShapes.Control)
+            .border(1.dp, DroidDebColors.BorderSubtle, DroidDebShapes.Control)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -168,7 +160,7 @@ fun StatusBadge(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = color,
+            color = DroidDebColors.TextPrimary,
             maxLines = 1
         )
     }
@@ -190,26 +182,32 @@ fun TelemetryMetricCard(
         border = BorderStroke(1.dp, DroidDebColors.BorderSubtle)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(text = label, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = DroidDebColors.TextSecondary,
+                maxLines = 1
+            )
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = value,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.4).sp,
                 color = DroidDebColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = sublabel,
-                style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(10.dp))
             CrimsonProgressBar(progress = progress, color = accentColor)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = sublabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = DroidDebColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -224,14 +222,14 @@ fun CrimsonProgressBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(7.dp)
+            .height(4.dp)
             .clip(DroidDebShapes.Control)
             .background(DroidDebColors.SurfaceElevated)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth(clamped)
-                .height(7.dp)
+                .height(4.dp)
                 .clip(DroidDebShapes.Control)
                 .background(color)
         )
@@ -253,7 +251,7 @@ fun CrimsonPrimaryButton(
         shape = DroidDebShapes.Control,
         colors = ButtonDefaults.buttonColors(
             containerColor = DroidDebColors.DebianCrimson,
-            contentColor = DroidDebColors.TextPrimary,
+            contentColor = Color.White,
             disabledContainerColor = DroidDebColors.SurfaceElevated,
             disabledContentColor = DroidDebColors.TextMuted
         ),
@@ -263,7 +261,7 @@ fun CrimsonPrimaryButton(
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
         }
-        Text(text = text, style = MaterialTheme.typography.titleSmall, color = DroidDebColors.TextPrimary)
+        Text(text = text, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1)
     }
 }
 
@@ -285,13 +283,13 @@ fun CrimsonSecondaryButton(
             containerColor = DroidDebColors.SurfaceElevated,
             contentColor = DroidDebColors.TextPrimary
         ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
     ) {
         if (icon != null) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(6.dp))
         }
-        Text(text = text, style = MaterialTheme.typography.titleSmall)
+        Text(text = text, style = MaterialTheme.typography.titleSmall, color = DroidDebColors.TextPrimary, maxLines = 1)
     }
 }
 
@@ -303,7 +301,7 @@ fun SelectableChip(
     modifier: Modifier = Modifier
 ) {
     val bg = if (selected) DroidDebColors.DebianSoftFill else DroidDebColors.SurfaceElevated
-    val border = if (selected) DroidDebColors.DebianCrimsonBright else DroidDebColors.BorderSubtle
+    val border = if (selected) DroidDebColors.DebianCrimson else DroidDebColors.BorderSubtle
     val textColor = if (selected) DroidDebColors.TextPrimary else DroidDebColors.TextSecondary
 
     Box(
@@ -319,7 +317,8 @@ fun SelectableChip(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = textColor,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -332,32 +331,33 @@ fun CopyableCommandBox(
 ) {
     val clipboard = LocalClipboardManager.current
     Column(modifier = modifier.fillMaxWidth()) {
-        Text(text = label, style = MaterialTheme.typography.bodySmall)
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = DroidDebColors.TextMuted)
         Spacer(Modifier.height(4.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(DroidDebShapes.Control)
-                .background(DroidDebColors.BgSidebar)
+                .background(DroidDebColors.BgMain)
                 .border(1.dp, DroidDebColors.BorderSubtle, DroidDebShapes.Control)
-                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = command,
                 style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
                 color = DroidDebColors.TextPrimary,
                 modifier = Modifier.weight(1f)
             )
             IconButton(
                 onClick = { clipboard.setText(AnnotatedString(command)) },
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(30.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.ContentCopy,
                     contentDescription = "Copy $label",
-                    tint = DroidDebColors.DebianCrimsonBright,
-                    modifier = Modifier.size(16.dp)
+                    tint = DroidDebColors.TextSecondary,
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
@@ -374,11 +374,11 @@ fun KeyValueRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = key, style = MaterialTheme.typography.bodySmall)
+        Text(text = key, style = MaterialTheme.typography.bodySmall, color = DroidDebColors.TextSecondary)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = value,
@@ -390,9 +390,9 @@ fun KeyValueRow(
                 Icon(
                     imageVector = Icons.Outlined.ContentCopy,
                     contentDescription = "Copy $key",
-                    tint = DroidDebColors.DebianCrimsonBright,
+                    tint = DroidDebColors.TextSecondary,
                     modifier = Modifier
-                        .size(15.dp)
+                        .size(14.dp)
                         .clickable { clipboard.setText(AnnotatedString(value)) }
                 )
             }

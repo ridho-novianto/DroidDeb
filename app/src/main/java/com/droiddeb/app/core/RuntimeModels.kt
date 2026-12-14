@@ -7,13 +7,14 @@ package com.droiddeb.app.core
 
 enum class NavSection(val title: String, val shortLabel: String) {
     OVERVIEW("Overview", "Home"),
-    CONTAINERS("Containers & Rootfs", "Debian"),
+    CONTAINERS("Debian", "Debian"),
+    DESKTOP_CODING("Desktop", "Desktop"),
+    QUICK_SHELL("Shell", "Shell"),
+    SYSTEM("System", "System"),
     MOBILE_SERVER("Mobile Server", "Server"),
-    NETWORK_HARDWARE("Network, Tailscale & USB", "Net/USB"),
-    DESKTOP_CODING("Desktop & Coding", "Desktop"),
-    QUICK_SHELL("Quick Shell", "Shell"),
-    WEB_CONTROL("Web Control", "Web"),
-    DOCTOR_COPYRIGHT("Doctor & Copyright", "Doctor")
+    NETWORK_HARDWARE("Network & USB", "Network"),
+    WEB_CONTROL("Web Console", "Web"),
+    DOCTOR_COPYRIGHT("Doctor & Logs", "Doctor")
 }
 
 enum class ShellTarget(val label: String) {
@@ -176,6 +177,7 @@ data class AppSettings(
     val webControlToken: String = "",
     val wakeLockEnabled: Boolean = true,
     val desktopEnvironment: DesktopEnvironment = DesktopEnvironment.XFCE4,
+    val desktopUseTermuxX11: Boolean = false,
     val x11Display: String = ":0",
     val pulseServer: String = "127.0.0.1:4713",
     val containerUser: String = "droiddeb",

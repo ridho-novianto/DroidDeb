@@ -278,7 +278,7 @@ private fun PortableDesktopScreen(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        setBackgroundColor(Color.parseColor("#10090C"))
+                        setBackgroundColor(Color.parseColor("#0B0A0C"))
                         isFocusable = true
                         isFocusableInTouchMode = true
                         settings.javaScriptEnabled = true
@@ -297,7 +297,9 @@ private fun PortableDesktopScreen(
                                     """
                                     (function(){
                                       var bar = document.getElementById('noVNC_control_bar_anchor');
-                                      if (bar) bar.style.opacity = '0.18';
+                                      if (bar) bar.style.display = 'none';
+                                      var status = document.getElementById('noVNC_status');
+                                      if (status) status.style.fontSize = '12px';
                                       window.addEventListener('contextmenu', function(e){ e.preventDefault(); });
                                     })();
                                     """.trimIndent(),
@@ -377,16 +379,23 @@ private fun PortableDesktopScreen(
             Box(
                 modifier = Modifier
                     .clip(DroidDebShapes.Control)
-                    .background(DroidDebColors.DebianSoftFill.copy(alpha = 0.85f))
-                    .border(1.dp, DroidDebColors.DebianCrimson, DroidDebShapes.Control)
+                    .background(
+                        if (menuExpanded) DroidDebColors.DebianCrimson
+                        else DroidDebColors.SurfaceCard.copy(alpha = 0.72f)
+                    )
+                    .border(
+                        1.dp,
+                        if (menuExpanded) DroidDebColors.DebianCrimson else DroidDebColors.BorderSubtle,
+                        DroidDebShapes.Control
+                    )
                     .clickable { menuExpanded = !menuExpanded }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = if (menuExpanded) "×" else "DD",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.ExtraBold,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
                     color = DroidDebColors.TextPrimary
                 )
             }

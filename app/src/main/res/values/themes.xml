@@ -9,6 +9,6 @@
         <item name="android:navigationBarColor">@color/bg_main</item>
     </style>
 
-    <color name="bg_main">#10090C</color>
-    <color name="ic_launcher_bg">#160C10</color>
+    <color name="bg_main">#0B0A0C</color>
+    <color name="ic_launcher_bg">#111013</color>
 </resources>

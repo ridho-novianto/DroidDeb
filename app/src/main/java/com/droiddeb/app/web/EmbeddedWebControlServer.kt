@@ -300,93 +300,112 @@ class EmbeddedWebControlServer(
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>DroidDeb — Full Server Console</title>
+<title>DroidDeb — Executive Console</title>
 <style>
   :root {
-    --bg: #10090C; --sidebar: #160C10; --card: #1D1016; --elev: #26151D;
-    --border: #3B1E2B; --accent: #E11D48; --accent-hi: #F43F5E; --soft: #3B1221;
-    --ok: #34D399; --ok-bg: #0E2A22; --warn: #FBBF24; --warn-bg: #2E220D;
-    --err: #FB7185; --err-bg: #34121C; --text: #FCE7F3; --muted: #B894A5;
+    --bg: #0B0A0C; --sidebar: #111013; --card: #161419; --elev: #1F1C23;
+    --border: #28242E; --accent: #D70A53; --accent-hi: #E82369; --soft: #2B121C;
+    --ok: #22C55E; --warn: #EAB308; --err: #EF4444;
+    --text: #F5F3F7; --sec: #A8A2B3; --muted: #7C7688;
   }
-  * { box-sizing: border-box; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
-  body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; }
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; -webkit-font-smoothing: antialiased; }
   .shell { display: flex; min-height: 100vh; }
-  .sidebar { width: 236px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; gap: 5px; flex-shrink: 0; }
-  .brand-row { display: flex; align-items: center; gap: 10px; padding-bottom: 14px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
-  .logo { width: 34px; height: 34px; border-radius: 8px; background: var(--soft); border: 1px solid var(--accent); display: grid; place-items: center; font-weight: 800; color: var(--accent-hi); font-size: 14px; }
-  .nav-btn { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 8px; padding: 9px 12px; font-size: 13px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 9px; }
+
+  /* Sidebar */
+  .sidebar { width: 224px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 12px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+  .brand-row { display: flex; align-items: center; gap: 10px; padding: 2px 8px 16px; margin-bottom: 10px; border-bottom: 1px solid var(--border); }
+  .logo { width: 28px; height: 28px; border-radius: 7px; background: var(--accent); display: grid; place-items: center; font-weight: 700; color: #fff; font-size: 12px; letter-spacing: -0.02em; }
+  .nav-btn { width: 100%; text-align: left; background: transparent; border: none; color: var(--sec); border-radius: 8px; padding: 9px 10px; font-size: 13px; font-weight: 500; cursor: pointer; display: flex; align-items: center; justify-content: space-between; transition: background 0.12s, color 0.12s; }
   .nav-btn:hover { background: var(--elev); color: var(--text); }
-  .nav-btn.active { background: var(--soft); border-color: var(--accent); color: var(--text); }
-  .main { flex: 1; padding: 24px 28px; max-width: 1240px; width: 100%; }
-  .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-  .page-title { font-size: 25px; font-weight: 700; margin: 0; letter-spacing: -0.02em; }
-  .page-sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
-  .banner { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 13px 16px; margin-bottom: 16px; flex-wrap: wrap; }
+  .nav-btn.active { background: var(--elev); color: var(--text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+  .nav-sep { height: 1px; background: var(--border); margin: 10px 6px; }
+  .footer { margin-top: auto; padding: 14px 8px 0; border-top: 1px solid var(--border); font-size: 11px; line-height: 1.45; color: var(--muted); }
+
+  /* Main canvas */
+  .main { flex: 1; padding: 28px 36px; max-width: 1180px; width: 100%; }
+  .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+  .page-title { font-size: 24px; font-weight: 600; margin: 0; letter-spacing: -0.02em; }
+  .page-sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .sec-head { display: flex; justify-content: space-between; align-items: center; margin: 22px 0 10px; gap: 10px; flex-wrap: wrap; }
+  .sec-title { font-size: 13px; font-weight: 600; color: var(--sec); letter-spacing: 0.01em; }
+
+  /* Flat surfaces & dividers */
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; }
+  .table-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin-bottom: 14px; }
+  .table-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .table-row:last-child { border-bottom: none; }
+  .row-meta { display: flex; align-items: center; gap: 11px; min-width: 210px; flex: 1; }
+  .row-title { font-size: 13.5px; font-weight: 500; color: var(--text); }
+  .row-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .banner { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 11px 16px; margin-bottom: 18px; flex-wrap: wrap; }
   .banner-left { display: flex; align-items: center; gap: 10px; font-size: 13px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
   .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.err { background: var(--err); }
-  .grid-6 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+
+  /* KPI Grid */
+  .grid-6 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
   .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-  @media (max-width: 920px) { .grid-6, .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sidebar { display: none; } .main { padding: 14px; } }
+  @media (max-width: 920px) { .grid-6, .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sidebar { display: none; } .main { padding: 16px; } }
   @media (max-width: 560px) { .grid-6, .grid-2 { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 15px 16px; }
   .m-label { font-size: 12px; color: var(--muted); font-weight: 500; }
-  .m-val { font-size: 26px; font-weight: 700; margin: 8px 0 10px; font-variant-numeric: tabular-nums; }
-  .m-val span.unit { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .m-val { font-size: 26px; font-weight: 600; margin: 6px 0 10px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .m-val span.unit { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 3px; }
   .m-sub { font-size: 12px; color: var(--muted); margin-top: 8px; }
-  .bar-track { width: 100%; height: 6px; border-radius: 8px; background: var(--elev); overflow: hidden; }
-  .bar-fill { height: 100%; border-radius: 8px; background: var(--accent-hi); transition: width 0.35s ease; }
+  .bar-track { width: 100%; height: 4px; border-radius: 4px; background: var(--elev); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; background: var(--accent); transition: width 0.3s ease; }
   .bar-fill.ok { background: var(--ok); } .bar-fill.warn { background: var(--warn); } .bar-fill.err { background: var(--err); }
-  .spark { width: 100%; height: 34px; display: block; }
-  .sec-title { font-size: 14px; font-weight: 700; margin: 16px 0 10px; display: flex; justify-content: space-between; align-items: center; }
-  .reach-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-bottom: 18px; font-size: 13px; color: var(--muted); }
-  .chip { background: var(--elev); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 5px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; cursor: pointer; }
-  .chip:hover { border-color: var(--accent-hi); }
-  .svc-list { display: flex; flex-direction: column; gap: 8px; }
-  .svc-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 15px; flex-wrap: wrap; }
-  .svc-meta { display: flex; align-items: center; gap: 12px; min-width: 200px; flex: 1; }
-  .svc-name { font-weight: 600; font-size: 14px; }
-  .svc-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .pill { border-radius: 8px; padding: 4px 9px; font-size: 11px; font-weight: 700; font-family: ui-monospace, monospace; border: 1px solid var(--border); }
-  .pill.ok { background: var(--ok-bg); color: var(--ok); border-color: rgba(52,211,153,0.4); }
-  .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: rgba(251,191,36,0.4); }
-  .pill.err { background: var(--err-bg); color: var(--err); border-color: rgba(251,113,133,0.4); }
-  .btn { background: var(--accent); color: #fff; border: 1px solid var(--accent-hi); border-radius: 8px; padding: 8px 13px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .spark { width: 100%; height: 30px; display: block; }
+
+  /* Chips, status tags & controls */
+  .reach-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; font-size: 12.5px; color: var(--muted); }
+  .chip { background: var(--elev); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px 9px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; cursor: pointer; }
+  .chip:hover { border-color: var(--accent); }
+  .tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 500; color: var(--sec); padding: 3px 8px; border-radius: 6px; background: var(--elev); border: 1px solid var(--border); }
+  .tag.ok { color: var(--ok); } .tag.warn { color: var(--warn); } .tag.err { color: var(--err); }
+  .btn { background: var(--accent); color: #fff; border: 1px solid var(--accent); border-radius: 7px; padding: 7px 13px; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: opacity 0.12s; }
   .btn.sec { background: var(--elev); border-color: var(--border); color: var(--text); }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--sec); padding: 6px 10px; }
+  .btn.ghost:hover { color: var(--text); background: var(--elev); }
   .btn:hover { opacity: 0.9; }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .row-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  input, select, textarea { background: var(--elev); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: 13px; }
+  .row-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+  /* Forms & terminal */
+  input, select, textarea { background: var(--elev); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 8px 11px; font-size: 13px; outline: none; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   input.wide, select.wide, textarea.wide { width: 100%; }
-  textarea.editor { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; min-height: 320px; line-height: 1.5; }
-  pre.term { background: #0B0508; border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow: auto; height: 380px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5; color: #FCE7F3; margin: 0; white-space: pre-wrap; word-break: break-word; }
+  textarea.editor { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; min-height: 340px; line-height: 1.5; font-size: 12.5px; }
+  pre.term { background: #070608; border: 1px solid var(--border); border-radius: 8px; padding: 14px; overflow: auto; height: 400px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.55; color: #E8E5EC; margin: 0; white-space: pre-wrap; word-break: break-word; }
   .field-group { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
-  .field-group label { font-size: 12px; color: var(--muted); font-weight: 600; }
-  .auth-wrap { max-width: 440px; margin: 80px auto; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
-  .toast { position: fixed; bottom: 18px; right: 18px; background: var(--soft); border: 1px solid var(--accent-hi); color: var(--text); padding: 10px 14px; border-radius: 8px; font-size: 12px; display: none; z-index: 99; }
-  .footer { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+  .field-group label { font-size: 12px; color: var(--sec); font-weight: 500; }
+
+  /* Auth & overlays */
+  .auth-wrap { max-width: 400px; margin: 96px auto; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 26px; }
+  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--elev); border: 1px solid var(--border); border-left: 3px solid var(--accent); color: var(--text); padding: 10px 14px; border-radius: 8px; font-size: 12.5px; display: none; z-index: 99; }
   .tab-view { display: none; } .tab-view.active { display: block; }
-  .mobile-tabs { display: none; gap: 6px; overflow-x: auto; margin-bottom: 14px; }
+  .mobile-tabs { display: none; gap: 6px; overflow-x: auto; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border); }
   @media (max-width: 920px) { .mobile-tabs { display: flex; } }
 </style>
 </head>
 <body>
 
 <div id="authScreen" class="auth-wrap">
-  <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px;">
     <div class="logo">DD</div>
     <div>
-      <div style="font-weight:700;font-size:17px;">DroidDeb Server Console</div>
-      <div class="page-sub" style="margin:0;">Full Remote PC Control (Default Password: <code>droiddeb</code>)</div>
+      <div style="font-weight:600;font-size:16px;">DroidDeb Console</div>
+      <div class="page-sub" style="margin:0;">Unrestricted Remote Control (Default: <code>droiddeb</code>)</div>
     </div>
   </div>
   <div style="display:flex;flex-direction:column;gap:10px;">
-    <input id="tokenInput" type="password" class="wide" placeholder="Dashboard Password (default: droiddeb)" onkeydown="if(event.key==='Enter')connectPanel()" />
-    <button class="btn" onclick="connectPanel()">Login to Server Console</button>
+    <input id="tokenInput" type="password" class="wide" placeholder="Dashboard password" onkeydown="if(event.key==='Enter')connectPanel()" />
+    <button class="btn" onclick="connectPanel()">Sign in</button>
     <div id="authMsg" style="font-size:12px;color:var(--err);"></div>
   </div>
-  <div style="margin-top:16px;font-size:11px;color:var(--muted);">
-    ${CopyrightInfo.NOTICE_LINE}<br/>Use on trusted LAN, USB Tethering, or Tailscale Mesh VPN.
+  <div style="margin-top:18px;font-size:11px;line-height:1.5;color:var(--muted);">
+    ${CopyrightInfo.NOTICE_LINE}<br/>Use on trusted LAN, USB Tethering, or Tailscale.
   </div>
 </div>
 
@@ -395,19 +414,18 @@ class EmbeddedWebControlServer(
     <div class="brand-row">
       <div class="logo">DD</div>
       <div>
-        <div style="font-weight:700;font-size:15px;">DroidDeb</div>
-        <div style="font-size:11px;color:var(--muted);">Full Server Console</div>
+        <div style="font-weight:600;font-size:14px;">DroidDeb</div>
+        <div style="font-size:11px;color:var(--muted);">Executive Console</div>
       </div>
     </div>
-    <button class="nav-btn active" onclick="switchTab('overview', this)">Overview</button>
-    <button class="nav-btn" onclick="switchTab('terminal', this)">Web Terminal</button>
-    <button class="nav-btn" onclick="switchTab('services', this)">Services &amp; Daemons</button>
-    <button class="nav-btn" onclick="switchTab('rootfs', this)">Containers &amp; Rootfs</button>
-    <button class="nav-btn" onclick="switchTab('files', this); loadFiles(currentDir);">File Manager</button>
-    <button class="nav-btn" onclick="switchTab('network', this)">Network, Tailscale &amp; USB</button>
-    <button class="nav-btn" onclick="switchTab('settings', this)">Full Settings</button>
-    <button class="nav-btn" onclick="switchTab('logs', this)">Doctor &amp; Logs</button>
-    <button class="nav-btn" onclick="logoutPanel()">Logout</button>
+    <button class="nav-btn active" data-tab="overview" onclick="switchTab('overview', this)">Overview</button>
+    <button class="nav-btn" data-tab="terminal" onclick="switchTab('terminal', this)">Terminal</button>
+    <button class="nav-btn" data-tab="services" onclick="switchTab('services', this)">Services</button>
+    <button class="nav-btn" data-tab="debian" onclick="switchTab('debian', this); loadFiles(currentDir);">Debian &amp; Files</button>
+    <button class="nav-btn" data-tab="network" onclick="switchTab('network', this)">Network &amp; USB</button>
+    <button class="nav-btn" data-tab="settings" onclick="switchTab('settings', this)">Settings &amp; Logs</button>
+    <div class="nav-sep"></div>
+    <button class="nav-btn" onclick="logoutPanel()">Sign out</button>
     <div class="footer">
       ${CopyrightInfo.NOTICE_LINE}<br/>
       ${CopyrightInfo.LICENSE_NAME}
@@ -419,23 +437,21 @@ class EmbeddedWebControlServer(
       <button class="btn sec" onclick="switchTab('overview')">Overview</button>
       <button class="btn sec" onclick="switchTab('terminal')">Terminal</button>
       <button class="btn sec" onclick="switchTab('services')">Services</button>
-      <button class="btn sec" onclick="switchTab('rootfs')">Rootfs</button>
-      <button class="btn sec" onclick="switchTab('files'); loadFiles(currentDir);">Files</button>
-      <button class="btn sec" onclick="switchTab('network')">Net/USB</button>
+      <button class="btn sec" onclick="switchTab('debian'); loadFiles(currentDir);">Debian &amp; Files</button>
+      <button class="btn sec" onclick="switchTab('network')">Network</button>
       <button class="btn sec" onclick="switchTab('settings')">Settings</button>
-      <button class="btn sec" onclick="switchTab('logs')">Logs</button>
     </div>
 
-    <!-- 1. OVERVIEW TAB -->
+    <!-- 1. OVERVIEW -->
     <section id="tab-overview" class="tab-view active">
       <div class="page-head">
         <div>
           <h1 class="page-title">Overview</h1>
-          <div id="ovDeviceSub" class="page-sub">Connecting to Android server...</div>
+          <div id="ovDeviceSub" class="page-sub">Connecting to device...</div>
         </div>
         <div class="row-actions">
-          <span id="ovBackendPill" class="pill ok">BACKEND</span>
-          <button class="btn" onclick="switchTab('terminal')">Open Web Terminal</button>
+          <span id="ovBackendPill" class="tag">BACKEND</span>
+          <button class="btn sec" onclick="switchTab('terminal')">Terminal</button>
           <button class="btn sec" onclick="refreshAll()">Refresh</button>
         </div>
       </div>
@@ -443,44 +459,44 @@ class EmbeddedWebControlServer(
       <div class="banner">
         <div class="banner-left">
           <span id="ovBannerDot" class="dot ok"></span>
-          <strong id="ovBannerTitle">Checking services...</strong>
+          <span id="ovBannerTitle" style="font-weight:500;">Checking services...</span>
           <span id="ovBannerSub" style="color:var(--muted);"></span>
         </div>
-        <button class="btn sec" onclick="switchTab('services')">Manage services ↗</button>
+        <button class="btn ghost" onclick="switchTab('services')">Manage services →</button>
       </div>
 
       <div class="grid-6">
-        <div class="card" style="margin:0;">
+        <div class="kpi">
           <div class="m-label">CPU load</div>
           <div class="m-val"><span id="mCpu">0</span><span class="unit">%</span></div>
-          <svg id="sparkCpu" class="spark" viewBox="0 0 180 34" preserveAspectRatio="none"></svg>
-          <div id="mCpuSub" class="m-sub">DroidDeb · cores</div>
+          <svg id="sparkCpu" class="spark" viewBox="0 0 180 30" preserveAspectRatio="none"></svg>
+          <div id="mCpuSub" class="m-sub">DroidDeb</div>
         </div>
-        <div class="card" style="margin:0;">
+        <div class="kpi">
           <div class="m-label">Temperature</div>
           <div class="m-val"><span id="mTemp">--</span><span class="unit">°C</span></div>
           <div class="bar-track"><div id="barTemp" class="bar-fill" style="width:0%"></div></div>
-          <div id="mTempSub" class="m-sub">CPU · thermal nominal</div>
+          <div id="mTempSub" class="m-sub">Thermal nominal</div>
         </div>
-        <div class="card" style="margin:0;">
+        <div class="kpi">
           <div class="m-label">Network</div>
           <div class="m-val"><span id="mNetDown">↓ 0</span><span class="unit">KB/s</span></div>
-          <svg id="sparkNet" class="spark" viewBox="0 0 180 34" preserveAspectRatio="none"></svg>
-          <div id="mNetSub" class="m-sub">↑ 0 KB/s upload · whole phone</div>
+          <svg id="sparkNet" class="spark" viewBox="0 0 180 30" preserveAspectRatio="none"></svg>
+          <div id="mNetSub" class="m-sub">↑ 0 KB/s upload</div>
         </div>
-        <div class="card" style="margin:0;">
+        <div class="kpi">
           <div class="m-label">Battery</div>
           <div class="m-val"><span id="mBat">--</span><span class="unit">%</span></div>
           <div class="bar-track"><div id="barBat" class="bar-fill ok" style="width:0%"></div></div>
-          <div id="mBatSub" class="m-sub">Checking battery...</div>
+          <div id="mBatSub" class="m-sub">Reading status...</div>
         </div>
-        <div class="card" style="margin:0;">
+        <div class="kpi">
           <div class="m-label">Memory in use</div>
           <div class="m-val"><span id="mMem">--</span><span class="unit" id="mMemTotal">/ -- GB</span></div>
           <div class="bar-track"><div id="barMem" class="bar-fill ok" style="width:0%"></div></div>
           <div id="mMemSub" class="m-sub">-- GB free</div>
         </div>
-        <div class="card" style="margin:0;">
+        <div class="kpi">
           <div class="m-label">Storage in use</div>
           <div class="m-val"><span id="mSto">--</span><span class="unit" id="mStoTotal">/ -- GB</span></div>
           <div class="bar-track"><div id="barSto" class="bar-fill ok" style="width:0%"></div></div>
@@ -488,25 +504,25 @@ class EmbeddedWebControlServer(
         </div>
       </div>
 
-      <div class="sec-title"><span>Reach this phone</span></div>
+      <div class="sec-head"><span class="sec-title">Reach this phone</span></div>
       <div id="reachBar" class="reach-bar"></div>
 
-      <div class="sec-title">
-        <span id="ovServicesHeader">Services</span>
+      <div class="sec-head">
+        <span id="ovServicesHeader" class="sec-title">Services</span>
         <div class="row-actions">
-          <button class="btn sec" onclick="switchTab('rootfs')">Debian 12 / 13</button>
-          <button class="btn sec" onclick="switchTab('settings')">All Settings</button>
+          <button class="btn ghost" onclick="switchTab('debian'); loadFiles(currentDir);">Debian &amp; Files</button>
+          <button class="btn ghost" onclick="switchTab('settings')">Settings</button>
         </div>
       </div>
-      <div id="ovServicesList" class="svc-list"></div>
+      <div id="ovServicesList" class="table-card"></div>
     </section>
 
-    <!-- 2. FULL INTERACTIVE WEB TERMINAL TAB -->
+    <!-- 2. TERMINAL -->
     <section id="tab-terminal" class="tab-view">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Web Terminal (Full Remote Shell)</h1>
-          <div class="page-sub">Execute any command inside Debian (root / droiddeb) or Android Host directly from your PC</div>
+          <h1 class="page-title">Terminal</h1>
+          <div class="page-sub">Unrestricted remote shell inside Debian or Android Host</div>
         </div>
         <div class="row-actions">
           <select id="termTarget">
@@ -517,54 +533,51 @@ class EmbeddedWebControlServer(
           <button class="btn sec" onclick="document.getElementById('termOut').textContent=''">Clear</button>
         </div>
       </div>
-
       <div class="card">
         <div class="row-actions" style="margin-bottom:10px;">
-          <span class="chip" onclick="runTermPreset('uname -a && cat /etc/os-release | head -n 4')">OS Info</span>
+          <span class="chip" onclick="runTermPreset('uname -a && cat /etc/os-release | head -n 4')">OS</span>
           <span class="chip" onclick="runTermPreset('id')">id</span>
           <span class="chip" onclick="runTermPreset('ip a || hostname -I')">ip a</span>
           <span class="chip" onclick="runTermPreset('free -m && df -h /')">RAM / Disk</span>
           <span class="chip" onclick="runTermPreset('ps aux')">ps aux</span>
-          <span class="chip" onclick="runTermPreset('pgrep -a sshd || echo sshd_stopped')">Check SSH</span>
+          <span class="chip" onclick="runTermPreset('pgrep -a sshd || echo sshd_stopped')">sshd</span>
           <span class="chip" onclick="runTermPreset('apt-get update')">apt update</span>
-          <span class="chip" onclick="runTermPreset('opencode --version')">OpenCode</span>
+          <span class="chip" onclick="runTermPreset('opencode --version || echo not_installed')">OpenCode</span>
         </div>
-        <pre id="termOut" class="term">DroidDeb Remote Web Terminal ready. Select target above and run any command below.&#10;</pre>
+        <pre id="termOut" class="term">DroidDeb remote shell ready.&#10;</pre>
         <div class="row-actions" style="margin-top:10px;">
-          <input id="termCmd" class="wide" style="flex:1;font-family:ui-monospace,monospace;" placeholder="Type command (e.g. apt-get install -y nginx, ls -la, git status) and press Enter" onkeydown="termKeyDown(event)" />
+          <input id="termCmd" class="wide" style="flex:1;font-family:ui-monospace,monospace;" placeholder="Command (e.g. apt-get install -y nginx, ls -la, git status)" onkeydown="termKeyDown(event)" />
           <button id="termRunBtn" class="btn" onclick="runTermCommand()">Run</button>
         </div>
       </div>
     </section>
 
-    <!-- 3. SERVICES & CUSTOM DAEMONS TAB -->
+    <!-- 3. SERVICES & DAEMONS -->
     <section id="tab-services" class="tab-view">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Services &amp; Background Daemons</h1>
-          <div class="page-sub">Control core services, run custom background daemons (web/API/DB), and 1-click install tools</div>
+          <h1 class="page-title">Services</h1>
+          <div class="page-sub">Core server services, custom background daemons, and 1-click provisioning</div>
         </div>
         <button class="btn sec" onclick="refreshAll()">Refresh</button>
       </div>
 
-      <div id="fullServicesList" class="svc-list" style="margin-bottom:16px;"></div>
+      <div id="fullServicesList" class="table-card"></div>
 
+      <div class="sec-head"><span class="sec-title">Custom Background Daemons</span></div>
       <div class="card">
-        <div style="font-weight:600;margin-bottom:6px;">Custom Background Daemon Launcher (Server Mode)</div>
-        <div class="page-sub" style="margin:0 0 10px;">Run persistent background servers inside Debian (e.g. Python HTTP/FastAPI, Node.js, Nginx, Cloudflared)</div>
-        <div class="row-actions" style="margin-bottom:10px;">
-          <input id="daemonName" placeholder="Service name (e.g. webapp)" style="width:180px;" />
+        <div class="row-actions" style="margin-bottom:12px;">
+          <input id="daemonName" placeholder="Name (e.g. api)" style="width:170px;" />
           <input id="daemonCmd" placeholder="Command (e.g. python3 -m http.server 8080)" style="flex:1;min-width:240px;font-family:ui-monospace,monospace;" />
           <button class="btn" onclick="startCustomDaemon()">Start Daemon</button>
         </div>
-        <div id="customDaemonsList" class="svc-list"></div>
+        <div id="customDaemonsList" class="table-card" style="margin:0;"></div>
       </div>
 
+      <div class="sec-head"><span class="sec-title">Container Provisioning</span></div>
       <div class="card">
-        <div style="font-weight:600;margin-bottom:6px;">1-Click Container Software Installers</div>
-        <div class="page-sub" style="margin:0 0 10px;">Installs directly inside Debian (live logs in Doctor &amp; Logs). Desktop GUI renders directly on the Android phone screen.</div>
         <div class="row-actions">
-          <button class="btn" onclick="sendAction('install_coding')">Install Coding Stack + OpenCode CLI</button>
+          <button class="btn" onclick="sendAction('install_coding')">Install Coding Stack + OpenCode</button>
           <button class="btn sec" onclick="sendAction('install_xfce4')">Install XFCE4 (Phone Display)</button>
           <button class="btn sec" onclick="sendAction('install_lxqt')">Install LXQt (Phone Display)</button>
           <button class="btn sec" onclick="sendAction('install_vscode')">Install VS Code</button>
@@ -573,56 +586,44 @@ class EmbeddedWebControlServer(
       </div>
     </section>
 
-    <!-- 4. CONTAINERS & ROOTFS TAB -->
-    <section id="tab-rootfs" class="tab-view">
+    <!-- 4. DEBIAN & FILES -->
+    <section id="tab-debian" class="tab-view">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Containers &amp; Rootfs</h1>
-          <div class="page-sub">Manage Root/Non-Root backend, Debian 12 (Bookworm) &amp; Debian 13 (Trixie), and Android Compat Layer</div>
+          <h1 class="page-title">Debian &amp; Files</h1>
+          <div class="page-sub">Manage Debian 12/13 rootfs, execution mode, and edit container files remotely</div>
         </div>
+        <span id="rootfsStatusPill" class="tag">CHECKING</span>
       </div>
+
       <div class="card">
-        <div style="font-weight:600;margin-bottom:8px;">Execution Mode (Root vs Non-Root PRoot)</div>
-        <div class="row-actions">
-          <button class="btn sec" onclick="sendAction('mode_auto')">Auto</button>
-          <button class="btn sec" onclick="sendAction('mode_root')">Root (unshare + chroot)</button>
-          <button class="btn sec" onclick="sendAction('mode_nonroot')">Non-Root (Bundled PRoot)</button>
-        </div>
-      </div>
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
-          <div>
-            <div style="font-weight:600;">Debian 12 (Bookworm) &amp; Debian 13 (Trixie)</div>
-            <div class="page-sub" style="margin:2px 0 0;">1-Click official LinuxContainers download + automatic Android Compat Layer</div>
-          </div>
-          <span id="rootfsStatusPill" class="pill warn">CHECKING</span>
-        </div>
         <div id="installProgressBox" style="display:none;margin-bottom:12px;">
-          <div id="installStage" style="font-size:12px;color:var(--accent-hi);margin-bottom:4px;"></div>
+          <div id="installStage" style="font-size:12px;color:var(--accent-hi);margin-bottom:5px;"></div>
           <div class="bar-track"><div id="installBar" class="bar-fill" style="width:0%"></div></div>
         </div>
         <div class="row-actions" style="margin-bottom:10px;">
-          <button class="btn" onclick="sendAction('install_bookworm')">1-Click Install Debian 12</button>
-          <button class="btn" onclick="sendAction('install_trixie')">1-Click Install Debian 13</button>
-          <button class="btn sec" onclick="sendAction('suite_bookworm')">Switch to Debian 12</button>
-          <button class="btn sec" onclick="sendAction('suite_trixie')">Switch to Debian 13</button>
-          <button class="btn sec" onclick="sendAction('apply_compat')">Repair Compat &amp; Permissions</button>
-        </div>
-        <div id="compatGrid" class="svc-list"></div>
-      </div>
-    </section>
-
-    <!-- 5. REMOTE FILE MANAGER & CONFIG EDITOR TAB -->
-    <section id="tab-files" class="tab-view">
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">Container File Manager &amp; Editor</h1>
-          <div class="page-sub">Browse, inspect, edit, and save configuration or code files inside Debian remotely from PC</div>
+          <button class="btn" onclick="sendAction('install_bookworm')">Install Debian 12</button>
+          <button class="btn" onclick="sendAction('install_trixie')">Install Debian 13</button>
+          <button class="btn sec" onclick="sendAction('suite_bookworm')">Use Debian 12</button>
+          <button class="btn sec" onclick="sendAction('suite_trixie')">Use Debian 13</button>
+          <button class="btn sec" onclick="sendAction('apply_compat')">Repair Compat</button>
         </div>
         <div class="row-actions">
-          <button class="btn sec" onclick="loadFiles('/home/droiddeb')">/home/droiddeb</button>
-          <button class="btn sec" onclick="loadFiles('/root')">/root</button>
-          <button class="btn sec" onclick="loadFiles('/etc')">/etc</button>
+          <span style="font-size:12px;color:var(--muted);margin-right:4px;">Backend:</span>
+          <button class="btn sec" onclick="sendAction('mode_auto')">Auto</button>
+          <button class="btn sec" onclick="sendAction('mode_root')">Root</button>
+          <button class="btn sec" onclick="sendAction('mode_nonroot')">Non-Root (PRoot)</button>
+        </div>
+      </div>
+
+      <div id="compatGrid" class="table-card"></div>
+
+      <div class="sec-head">
+        <span class="sec-title">Container File Manager &amp; Editor</span>
+        <div class="row-actions">
+          <button class="btn ghost" onclick="loadFiles('/home/droiddeb')">/home/droiddeb</button>
+          <button class="btn ghost" onclick="loadFiles('/root')">/root</button>
+          <button class="btn ghost" onclick="loadFiles('/etc')">/etc</button>
         </div>
       </div>
       <div class="grid-2">
@@ -632,50 +633,55 @@ class EmbeddedWebControlServer(
             <button class="btn sec" onclick="goParentDir()">Up</button>
             <button class="btn" onclick="loadFiles(document.getElementById('fileDirInput').value)">Open</button>
           </div>
-          <div id="fileList" class="svc-list" style="max-height:420px;overflow:auto;"></div>
+          <div id="fileList" class="table-card" style="max-height:380px;overflow:auto;margin:0;"></div>
         </div>
         <div class="card">
           <div class="row-actions" style="margin-bottom:10px;">
             <input id="editFilePath" class="wide" style="flex:1;font-family:ui-monospace,monospace;" placeholder="/etc/hosts or /home/droiddeb/app.py" />
-            <button class="btn" onclick="saveRemoteFile()">Save File</button>
+            <button class="btn" onclick="saveRemoteFile()">Save</button>
           </div>
-          <textarea id="editFileContent" class="wide editor" placeholder="Click a file on the left to inspect/edit, or enter a new file path above and click Save File."></textarea>
+          <textarea id="editFileContent" class="wide editor" placeholder="Select a file on the left to inspect or edit, or enter a path above to create one."></textarea>
         </div>
       </div>
     </section>
 
-    <!-- 6. NETWORK, TAILSCALE & USB TAB -->
+    <!-- 5. NETWORK & USB -->
     <section id="tab-network" class="tab-view">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Network, Tailscale &amp; USB Hardware</h1>
-          <div class="page-sub">Wi-Fi, Tailscale Mesh VPN (Android &amp; Container), USB OTG devices, and Bluetooth</div>
+          <h1 class="page-title">Network &amp; USB</h1>
+          <div class="page-sub">Wi-Fi LAN, Tailscale Mesh VPN, USB OTG &amp; Tethering, Bluetooth peripherals</div>
         </div>
-        <button class="btn sec" onclick="refreshAll()">Scan Hardware</button>
+        <button class="btn sec" onclick="refreshAll()">Scan</button>
       </div>
-      <div id="netHardwareCards" class="svc-list" style="margin-bottom:14px;"></div>
+      <div id="netHardwareCards" class="table-card"></div>
       <div class="card">
-        <div style="font-weight:600;margin-bottom:6px;">Start Tailscale Inside Debian Container (Userspace Mode)</div>
-        <div class="page-sub" style="margin:0 0 10px;">Optional Auth Key (tskey-auth-...) to connect headless server automatically to your Tailnet</div>
+        <div style="font-weight:500;font-size:13.5px;margin-bottom:4px;">Container Tailscale (Userspace VPN)</div>
+        <div class="page-sub" style="margin:0 0 12px;">Optional Auth Key to join your Tailnet automatically from inside Debian</div>
         <div class="row-actions">
-          <input id="tsAuthKey" type="password" placeholder="Optional Tailscale Auth Key (tskey-auth-...)" style="flex:1;min-width:240px;" />
-          <button class="btn" onclick="startContainerTailscale()">Install &amp; Start Container Tailscale</button>
+          <input id="tsAuthKey" type="password" placeholder="Optional tskey-auth-..." style="flex:1;min-width:240px;" />
+          <button class="btn" onclick="startContainerTailscale()">Start Container Tailscale</button>
         </div>
       </div>
     </section>
 
-    <!-- 7. FULL REMOTE SETTINGS TAB -->
+    <!-- 6. SETTINGS & LOGS -->
     <section id="tab-settings" class="tab-view">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Full Remote Settings</h1>
-          <div class="page-sub">Configure every DroidDeb server, security, and desktop parameter remotely from PC</div>
+          <h1 class="page-title">Settings &amp; Logs</h1>
+          <div class="page-sub">Full remote device configuration, Doctor diagnostics, and live logs</div>
         </div>
-        <button class="btn" onclick="saveAllSettings()">Save All Settings</button>
+        <div class="row-actions">
+          <button class="btn" onclick="saveAllSettings()">Save Settings</button>
+          <button class="btn sec" onclick="sendAction('doctor_run')">Run Doctor</button>
+          <button class="btn sec" onclick="sendAction('clear_logs')">Clear Logs</button>
+        </div>
       </div>
+
       <div class="grid-2">
         <div class="card">
-          <div style="font-weight:600;margin-bottom:12px;">Container &amp; SSH Server</div>
+          <div class="sec-title" style="margin-bottom:12px;">Container &amp; SSH</div>
           <div class="field-group"><label>Execution Mode</label>
             <select id="setMode" class="wide"><option value="auto">Auto</option><option value="root">Root (unshare+chroot)</option><option value="nonroot">Non-Root (PRoot)</option></select>
           </div>
@@ -685,44 +691,36 @@ class EmbeddedWebControlServer(
           <div class="field-group"><label>Root SSH Port</label><input id="setRootSshPort" type="number" class="wide"/></div>
           <div class="field-group"><label>Non-Root SSH Port</label><input id="setNonRootSshPort" type="number" class="wide"/></div>
           <div class="field-group"><label>SSH Password (root &amp; droiddeb)</label><input id="setSshPass" type="password" class="wide" placeholder="Leave blank to keep current"/></div>
-          <div class="field-group"><label>Allow Root SSH Login</label>
-            <select id="setRootLogin" class="wide"><option value="true">Enabled (PermitRootLogin yes)</option><option value="false">Disabled</option></select>
+          <div class="field-group"><label>Root SSH Login</label>
+            <select id="setRootLogin" class="wide"><option value="true">Enabled</option><option value="false">Disabled</option></select>
           </div>
         </div>
         <div class="card">
-          <div style="font-weight:600;margin-bottom:12px;">Web Console, Power &amp; Phone Desktop</div>
+          <div class="sec-title" style="margin-bottom:12px;">Web Console, Power &amp; Phone Desktop</div>
           <div class="field-group"><label>Web Dashboard Port</label><input id="setWebPort" type="number" class="wide"/></div>
-          <div class="field-group"><label>Web Dashboard Password (min 4 chars)</label><input id="setWebPass" type="password" class="wide" placeholder="Leave blank to keep current"/></div>
-          <div class="field-group"><label>Auto-Start on App Launch &amp; Boot</label>
+          <div class="field-group"><label>Web Password (min 4 chars)</label><input id="setWebPass" type="password" class="wide" placeholder="Leave blank to keep current"/></div>
+          <div class="field-group"><label>Auto-Start on Launch &amp; Boot</label>
             <select id="setAutoStart" class="wide"><option value="true">Enabled</option><option value="false">Disabled</option></select>
           </div>
-          <div class="field-group"><label>Android WakeLock (PARTIAL_WAKE_LOCK)</label>
+          <div class="field-group"><label>Android WakeLock</label>
             <select id="setWakeLock" class="wide"><option value="true">Enabled</option><option value="false">Disabled</option></select>
           </div>
           <div class="field-group"><label>Phone Desktop Environment</label>
-            <select id="setDe" class="wide"><option value="xfce4">XFCE4 (Lightweight)</option><option value="lxqt">LXQt (Ultra-Light)</option></select>
+            <select id="setDe" class="wide"><option value="xfce4">XFCE4</option><option value="lxqt">LXQt</option></select>
+          </div>
+          <div class="field-group"><label>Phone Display Engine</label>
+            <select id="setTermuxX11" class="wide"><option value="false">Built-in Fullscreen Display (Recommended)</option><option value="true">External Termux:X11 Socket</option></select>
           </div>
           <div class="field-group"><label>PulseAudio Server</label><input id="setPulse" class="wide"/></div>
         </div>
       </div>
-    </section>
 
-    <!-- 8. DOCTOR & LOGS TAB -->
-    <section id="tab-logs" class="tab-view">
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">Doctor &amp; Live Logs</h1>
-          <div class="page-sub">Full diagnostics, APK integrity, and real-time runtime log stream</div>
-        </div>
-        <div class="row-actions">
-          <button class="btn" onclick="sendAction('doctor_run')">Run Doctor</button>
-          <button class="btn sec" onclick="sendAction('clear_logs')">Clear Logs</button>
-        </div>
-      </div>
-      <div id="doctorList" class="svc-list" style="margin-bottom:16px;"></div>
+      <div class="sec-head"><span class="sec-title">Doctor Diagnostics</span></div>
+      <div id="doctorList" class="table-card"></div>
+
+      <div class="sec-head"><span class="sec-title">Live Logs</span></div>
       <div class="card">
-        <div style="font-weight:600;margin-bottom:8px;">Live Container &amp; Server Logs</div>
-        <pre id="logsDump" class="term" style="height:340px;">Loading...</pre>
+        <pre id="logsDump" class="term" style="height:300px;">Loading...</pre>
       </div>
     </section>
   </main>
@@ -750,12 +748,12 @@ function showToast(msg) {
   t.textContent = msg;
   t.style.display = 'block';
   clearTimeout(window._toastT);
-  window._toastT = setTimeout(() => { t.style.display = 'none'; }, 3200);
+  window._toastT = setTimeout(() => { t.style.display = 'none'; }, 3000);
 }
 
 function copyText(txt) {
   navigator.clipboard?.writeText(txt);
-  showToast('Copied: ' + txt);
+  showToast('Copied ' + txt);
 }
 
 function escHtml(s) {
@@ -765,10 +763,9 @@ function escHtml(s) {
 function switchTab(id, btn) {
   document.querySelectorAll('.tab-view').forEach(el => el.classList.remove('active'));
   document.getElementById('tab-' + id)?.classList.add('active');
-  if (btn) {
-    document.querySelectorAll('.sidebar .nav-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-  }
+  document.querySelectorAll('.sidebar .nav-btn').forEach(b => {
+    b.classList.toggle('active', b === btn || b.dataset.tab === id);
+  });
 }
 
 async function api(path, opts = {}) {
@@ -795,18 +792,18 @@ async function connectPanel() {
     await refreshDoctorAndLogs();
     if (!pollTimer) pollTimer = setInterval(refreshAll, 3500);
   } catch (e) {
-    msg.textContent = 'Login failed: ' + e.message;
+    msg.textContent = 'Sign in failed: ' + e.message;
   }
 }
 
 function renderSparkline(svgId, series, stroke, fill, maxVal) {
   const svg = document.getElementById(svgId);
   if (!svg) return;
-  const w = 180, h = 34;
+  const w = 180, h = 30;
   const top = Math.max(maxVal, ...series, 1);
   const pts = series.map((v, i) => ((i / (series.length - 1)) * w).toFixed(1) + ',' + (h - 2 - ((v / top) * (h - 6))).toFixed(1));
   svg.innerHTML = '<polygon points="0,' + h + ' ' + pts.join(' ') + ' ' + w + ',' + h + '" fill="' + fill + '"/>' +
-    '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + stroke + '" stroke-width="1.8"/>';
+    '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + stroke + '" stroke-width="1.6"/>';
 }
 
 function renderServicesInto(elId, st) {
@@ -822,25 +819,25 @@ function renderServicesInto(elId, st) {
         : '<button class="btn" onclick="sendAction(\'server_start\')">Start</button>';
     } else if (svc.id === 'gui') {
       btns = st.desktopGuiRunning
-        ? '<button class="btn sec" onclick="sendAction(\'gui_stop\')">Stop Phone GUI</button>'
-        : '<button class="btn sec" onclick="sendAction(\'gui_start_xfce4\')">XFCE4 (Phone)</button><button class="btn sec" onclick="sendAction(\'gui_start_lxqt\')">LXQt (Phone)</button>';
+        ? '<button class="btn sec" onclick="sendAction(\'gui_stop\')">Stop GUI</button>'
+        : '<button class="btn sec" onclick="sendAction(\'gui_start_xfce4\')">XFCE4</button><button class="btn sec" onclick="sendAction(\'gui_start_lxqt\')">LXQt</button>';
     }
     rows.push(
-      '<div class="svc-row"><div class="svc-meta"><span class="dot ' + cls + '"></span><div><div class="svc-name">' + escHtml(svc.name) + '</div><div class="svc-desc">' + escHtml(svc.description) + (svc.detail ? ' · ' + escHtml(svc.detail) : '') + '</div></div></div>' +
-      '<div class="row-actions"><span class="pill ' + cls + '">' + svc.health + '</span>' + btns + '</div></div>'
+      '<div class="table-row"><div class="row-meta"><span class="dot ' + cls + '"></span><div><div class="row-title">' + escHtml(svc.name) + '</div><div class="row-sub">' + escHtml(svc.description) + (svc.detail ? ' · ' + escHtml(svc.detail) : '') + '</div></div></div>' +
+      '<div class="row-actions"><span class="tag ' + cls + '">' + svc.health + '</span>' + btns + '</div></div>'
     );
   });
   const suOn = st.backend === 'root';
   rows.push(
-    '<div class="svc-row"><div class="svc-meta"><span class="dot ' + (suOn ? 'ok' : 'warn') + '"></span><div><div class="svc-name">Superuser (su Root Backend)</div><div class="svc-desc">Switch freely between Root (unshare+chroot) and Non-Root (PRoot)</div></div></div>' +
-    '<div class="row-actions"><span class="pill ' + (suOn ? 'ok' : 'warn') + '">' + (suOn ? 'ROOT ON' : 'NON-ROOT') + '</span>' +
-    (suOn ? '<button class="btn sec" onclick="sendAction(\'mode_nonroot\')">Use Non-Root</button>' : '<button class="btn" onclick="sendAction(\'mode_root\')">Turn ON Root</button>') +
+    '<div class="table-row"><div class="row-meta"><span class="dot ' + (suOn ? 'ok' : 'warn') + '"></span><div><div class="row-title">Superuser Backend</div><div class="row-sub">Switch between Root (unshare+chroot) and Non-Root (PRoot)</div></div></div>' +
+    '<div class="row-actions"><span class="tag ' + (suOn ? 'ok' : 'warn') + '">' + (suOn ? 'Root' : 'Non-Root') + '</span>' +
+    (suOn ? '<button class="btn sec" onclick="sendAction(\'mode_nonroot\')">Non-Root</button>' : '<button class="btn" onclick="sendAction(\'mode_root\')">Enable Root</button>') +
     '</div></div>'
   );
   const wlCls = st.wakeLockHeld ? 'ok' : 'warn';
   rows.push(
-    '<div class="svc-row"><div class="svc-meta"><span class="dot ' + wlCls + '"></span><div><div class="svc-name">WakeLock &amp; Auto-Start on Boot</div><div class="svc-desc">Keep headless phone server alive 24/7</div></div></div>' +
-    '<div class="row-actions"><span class="pill ' + wlCls + '">' + (st.wakeLockEnabled ? 'WL ON' : 'WL OFF') + '</span>' +
+    '<div class="table-row"><div class="row-meta"><span class="dot ' + wlCls + '"></span><div><div class="row-title">Power &amp; Boot Policy</div><div class="row-sub">WakeLock &amp; automatic server startup on phone reboot</div></div></div>' +
+    '<div class="row-actions"><span class="tag ' + wlCls + '">' + (st.wakeLockEnabled ? 'WL On' : 'WL Off') + '</span>' +
     (st.wakeLockEnabled ? '<button class="btn sec" onclick="sendAction(\'wakelock_off\')">WL Off</button>' : '<button class="btn sec" onclick="sendAction(\'wakelock_on\')">WL On</button>') +
     (st.autoStartOnBoot ? '<button class="btn sec" onclick="sendAction(\'autostart_off\')">Boot Off</button>' : '<button class="btn" onclick="sendAction(\'autostart_on\')">Boot On</button>') +
     '</div></div>'
@@ -850,19 +847,19 @@ function renderServicesInto(elId, st) {
 
 function renderStatus(st) {
   document.getElementById('ovDeviceSub').textContent = st.deviceModel + ' · ' + st.androidVersion + ' · ' + st.uptime;
-  document.getElementById('ovBackendPill').textContent = st.backend.toUpperCase() + ' · DEBIAN ' + (st.suite === 'trixie' ? '13' : '12');
+  document.getElementById('ovBackendPill').textContent = st.backend.toUpperCase() + ' · Debian ' + (st.suite === 'trixie' ? '13' : '12');
 
   const runningCount = (st.services || []).filter(s => s.health === 'RUNNING').length;
   const totalCount = (st.services || []).length;
   document.getElementById('ovBannerDot').className = 'dot ' + (st.rootfs?.installed && runningCount > 0 ? 'ok' : 'warn');
   document.getElementById('ovBannerTitle').textContent = st.statusBanner || (runningCount + ' of ' + totalCount + ' services running');
-  document.getElementById('ovBannerSub').textContent = runningCount + ' of ' + totalCount + ' running · ' + st.uptime;
+  document.getElementById('ovBannerSub').textContent = runningCount + '/' + totalCount + ' running · ' + st.uptime;
 
   const cpu = Number(st.cpuLoadPercent || 0);
   cpuHist.push(cpu); cpuHist.shift();
   document.getElementById('mCpu').textContent = cpu.toFixed(0);
-  document.getElementById('mCpuSub').textContent = 'DroidDeb · ' + st.cpuCores + ' cores (' + st.primaryAbi + ')';
-  renderSparkline('sparkCpu', cpuHist, '#F43F5E', 'rgba(225,29,72,0.22)', 100);
+  document.getElementById('mCpuSub').textContent = st.cpuCores + ' cores · ' + st.primaryAbi;
+  renderSparkline('sparkCpu', cpuHist, '#D70A53', 'rgba(215,10,83,0.16)', 100);
 
   const temp = st.temperatureCelsius;
   document.getElementById('mTemp').textContent = temp !== null ? Number(temp).toFixed(1) : 'N/A';
@@ -875,8 +872,8 @@ function renderStatus(st) {
   const up = Number(st.netUpKbPerSec || 0);
   downHist.push(down); downHist.shift();
   document.getElementById('mNetDown').textContent = '↓ ' + down.toFixed(0);
-  document.getElementById('mNetSub').textContent = '↑ ' + up.toFixed(0) + ' KB/s upload · whole phone';
-  renderSparkline('sparkNet', downHist, '#34D399', 'rgba(52,211,153,0.18)', 100);
+  document.getElementById('mNetSub').textContent = '↑ ' + up.toFixed(0) + ' KB/s upload';
+  renderSparkline('sparkNet', downHist, '#22C55E', 'rgba(34,197,94,0.14)', 100);
 
   const bat = Number(st.batteryPercent || 0);
   document.getElementById('mBat').textContent = bat;
@@ -901,30 +898,28 @@ function renderStatus(st) {
     '<span class="chip" onclick="copyText(\'' + escHtml(st.localIp) + '\')">' + escHtml(st.localIp) + '</span>',
     '<span class="chip" onclick="copyText(\'' + escHtml(st.hostname) + '\')">' + escHtml(st.hostname) + '</span>'
   ];
-  if (st.tailscaleIp) chips.push('<span class="chip" onclick="copyText(\'' + escHtml(st.tailscaleIp) + '\')">' + escHtml(st.tailscaleIp) + ' (Tailscale)</span>');
-  if (st.usbTetheringIp) chips.push('<span class="chip" onclick="copyText(\'' + escHtml(st.usbTetheringIp) + '\')">' + escHtml(st.usbTetheringIp) + ' (USB)</span>');
-  chips.push('<span>Dashboard on port ' + st.webControlPort + ', SSH on ' + st.sshPort + ' · Full PC remote control enabled</span>');
+  if (st.tailscaleIp) chips.push('<span class="chip" onclick="copyText(\'' + escHtml(st.tailscaleIp) + '\')">' + escHtml(st.tailscaleIp) + '</span>');
+  if (st.usbTetheringIp) chips.push('<span class="chip" onclick="copyText(\'' + escHtml(st.usbTetheringIp) + '\')">' + escHtml(st.usbTetheringIp) + '</span>');
+  chips.push('<span>Console :' + st.webControlPort + ' · SSH :' + st.sshPort + '</span>');
   document.getElementById('reachBar').innerHTML = chips.join('');
 
   document.getElementById('ovServicesHeader').textContent = 'Services · ' + runningCount + ' of ' + totalCount + ' running';
   renderServicesInto('ovServicesList', st);
   renderServicesInto('fullServicesList', st);
 
-  // Custom Daemons
   const daemons = st.customDaemons || [];
   document.getElementById('customDaemonsList').innerHTML = daemons.length === 0
-    ? '<div class="page-sub" style="margin:0;">No custom daemons running yet. Add one above (e.g. Python/Node/Nginx).</div>'
+    ? '<div class="table-row"><div class="row-sub">No custom daemons running. Start one above (Python, Node, Nginx, etc.).</div></div>'
     : daemons.map(d => {
         const cls = d.running ? 'ok' : 'err';
-        return '<div class="svc-row"><div class="svc-meta"><span class="dot ' + cls + '"></span><div><div class="svc-name">' + escHtml(d.name) + (d.pid ? ' (PID ' + d.pid + ')' : '') + '</div><div class="svc-desc" style="font-family:monospace;">' + escHtml(d.command) + '</div></div></div>' +
-          '<div class="row-actions"><span class="pill ' + cls + '">' + (d.running ? 'RUNNING' : 'STOPPED') + '</span><button class="btn sec" onclick="sendAction(\'daemon_stop:' + escHtml(d.name) + '\')">Stop</button></div></div>';
+        return '<div class="table-row"><div class="row-meta"><span class="dot ' + cls + '"></span><div><div class="row-title">' + escHtml(d.name) + (d.pid ? ' · PID ' + d.pid : '') + '</div><div class="row-sub" style="font-family:monospace;">' + escHtml(d.command) + '</div></div></div>' +
+          '<div class="row-actions"><span class="tag ' + cls + '">' + (d.running ? 'Running' : 'Stopped') + '</span><button class="btn sec" onclick="sendAction(\'daemon_stop:' + escHtml(d.name) + '\')">Stop</button></div></div>';
       }).join('');
 
-  // Rootfs tab
   const rf = st.rootfs || {};
   const pill = document.getElementById('rootfsStatusPill');
-  pill.className = 'pill ' + (rf.installed ? 'ok' : 'warn');
-  pill.textContent = (rf.installed ? 'INSTALLED · ' : 'MISSING · ') + 'DEBIAN ' + (rf.suite === 'trixie' ? '13' : '12');
+  pill.className = 'tag ' + (rf.installed ? 'ok' : 'warn');
+  pill.textContent = (rf.installed ? 'Installed · ' : 'Missing · ') + 'Debian ' + (rf.suite === 'trixie' ? '13' : '12');
 
   const pBox = document.getElementById('installProgressBox');
   if (rf.installInProgress) {
@@ -938,29 +933,27 @@ function renderStatus(st) {
   const compatItems = [
     ['Debian 12 (Bookworm) Rootfs', rf.bookwormInstalled],
     ['Debian 13 (Trixie) Rootfs', rf.trixieInstalled],
-    ['aid_inet (GID 3003 — Internet)', rf.hasAidInet],
-    ['aid_net_raw (GID 3004 — Raw Sockets)', rf.hasAidNetRaw],
+    ['aid_inet (GID 3003)', rf.hasAidInet],
+    ['aid_net_raw (GID 3004)', rf.hasAidNetRaw],
     ['APT::Sandbox::User "root";', rf.hasAptSandboxFix],
-    ['/etc/resolv.conf (1.1.1.1 / 8.8.8.8)', rf.hasResolvConf],
-    ['Non-root user (' + st.containerUser + ', UID 1000)', rf.hasDefaultUser]
+    ['/etc/resolv.conf', rf.hasResolvConf],
+    ['Non-root user (' + st.containerUser + ')', rf.hasDefaultUser]
   ];
   document.getElementById('compatGrid').innerHTML = compatItems.map(([k, ok]) =>
-    '<div class="svc-row"><div class="svc-name" style="font-size:13px;">' + escHtml(k) + '</div><span class="pill ' + (ok ? 'ok' : 'warn') + '">' + (ok ? 'OK' : 'MISSING') + '</span></div>'
+    '<div class="table-row"><div class="row-title">' + escHtml(k) + '</div><span class="tag ' + (ok ? 'ok' : 'warn') + '">' + (ok ? 'OK' : 'Missing') + '</span></div>'
   ).join('');
 
-  // Network & USB
-  const usbDevs = (st.usbDevices || []).map(d => d.name + ' (' + (d.granted ? 'granted' : 'pending') + ')').join(', ') || 'None attached';
+  const usbDevs = (st.usbDevices || []).map(d => d.name + ' (' + (d.granted ? 'granted' : 'pending') + ')').join(', ') || 'None';
   const netItems = [
-    ['Wi-Fi LAN', st.wifiConnected ? 'CONNECTED' : 'OFF', st.wifiConnected ? 'ok' : 'err', st.wifiIp || 'Not connected'],
-    ['Tailscale Mesh VPN', st.tailscaleConnected ? 'CONNECTED' : 'OFF', st.tailscaleConnected ? 'ok' : 'warn', st.tailscaleIp || 'Start Tailscale on phone or container below'],
-    ['USB OTG / Host', st.usbHostSupported ? 'SUPPORTED' : 'N/A', st.usbHostSupported ? 'ok' : 'warn', 'USB Tether: ' + (st.usbTetheringIp || 'Off') + ' · Devices: ' + usbDevs],
-    ['Bluetooth', st.bluetoothEnabled ? 'ON' : 'OFF', st.bluetoothEnabled ? 'ok' : 'warn', st.pairedBluetoothCount + ' paired device(s)']
+    ['Wi-Fi LAN', st.wifiConnected ? 'Connected' : 'Off', st.wifiConnected ? 'ok' : 'err', st.wifiIp || 'Not connected'],
+    ['Tailscale VPN', st.tailscaleConnected ? 'Connected' : 'Off', st.tailscaleConnected ? 'ok' : 'warn', st.tailscaleIp || 'Not connected'],
+    ['USB OTG / Host', st.usbHostSupported ? 'Supported' : 'N/A', st.usbHostSupported ? 'ok' : 'warn', 'Tether: ' + (st.usbTetheringIp || 'Off') + ' · Devices: ' + usbDevs],
+    ['Bluetooth', st.bluetoothEnabled ? 'On' : 'Off', st.bluetoothEnabled ? 'ok' : 'warn', st.pairedBluetoothCount + ' paired']
   ];
   document.getElementById('netHardwareCards').innerHTML = netItems.map(([name, badge, cls, desc]) =>
-    '<div class="svc-row"><div class="svc-meta"><span class="dot ' + cls + '"></span><div><div class="svc-name">' + escHtml(name) + '</div><div class="svc-desc">' + escHtml(desc) + '</div></div></div><span class="pill ' + cls + '">' + badge + '</span></div>'
+    '<div class="table-row"><div class="row-meta"><span class="dot ' + cls + '"></span><div><div class="row-title">' + escHtml(name) + '</div><div class="row-sub">' + escHtml(desc) + '</div></div></div><span class="tag ' + cls + '">' + badge + '</span></div>'
   ).join('');
 
-  // Populate Full Settings form once
   if (!settingsPopulated) {
     settingsPopulated = true;
     document.getElementById('setMode').value = st.mode || 'auto';
@@ -972,11 +965,11 @@ function renderStatus(st) {
     document.getElementById('setAutoStart').value = String(!!st.autoStartOnBoot);
     document.getElementById('setWakeLock').value = String(!!st.wakeLockEnabled);
     document.getElementById('setDe').value = st.desktopEnvironment || 'xfce4';
+    document.getElementById('setTermuxX11').value = String(!!st.desktopUseTermuxX11);
     document.getElementById('setPulse').value = st.pulseServer || '127.0.0.1:4713';
   }
 }
 
-// --- Web Terminal ---
 function termKeyDown(e) {
   const input = document.getElementById('termCmd');
   if (e.key === 'Enter') {
@@ -1024,7 +1017,6 @@ async function runTermCommand() {
   input.focus();
 }
 
-// --- Custom Daemons ---
 async function startCustomDaemon() {
   const name = document.getElementById('daemonName').value.trim();
   const command = document.getElementById('daemonCmd').value.trim();
@@ -1038,25 +1030,24 @@ async function startCustomDaemon() {
   } catch (e) { showToast('Failed: ' + e.message); }
 }
 
-// --- File Manager ---
 async function loadFiles(dirPath) {
   currentDir = dirPath || '/';
   document.getElementById('fileDirInput').value = currentDir;
   const list = document.getElementById('fileList');
-  list.innerHTML = '<div class="page-sub">Loading...</div>';
+  list.innerHTML = '<div class="table-row"><div class="row-sub">Loading...</div></div>';
   try {
     const data = await api('/api/files?path=' + encodeURIComponent(currentDir));
-    if (data.error) { list.innerHTML = '<div style="color:var(--err);font-size:12px;">' + escHtml(data.error) + '</div>'; return; }
+    if (data.error) { list.innerHTML = '<div class="table-row"><div style="color:var(--err);font-size:12px;">' + escHtml(data.error) + '</div></div>'; return; }
     list.innerHTML = (data.entries || []).map(e => {
-      const icon = e.isDir ? '📁' : '📄';
+      const prefix = e.isDir ? '[dir] ' : '';
       const click = e.isDir
         ? 'loadFiles(' + JSON.stringify(e.path) + ')'
         : 'openRemoteFile(' + JSON.stringify(e.path) + ')';
-      return '<div class="svc-row" style="cursor:pointer;padding:9px 12px;" onclick=' + JSON.stringify(click) + '>' +
-        '<div><strong>' + icon + ' ' + escHtml(e.name) + '</strong><div class="svc-desc">' + escHtml(e.mode) + (e.isDir ? '' : ' · ' + e.sizeBytes + ' B') + '</div></div></div>';
-    }).join('') || '<div class="page-sub">(empty directory)</div>';
+      return '<div class="table-row" style="cursor:pointer;padding:9px 12px;" onclick=' + JSON.stringify(click) + '>' +
+        '<div><div class="row-title" style="font-family:ui-monospace,monospace;font-size:12.5px;">' + prefix + escHtml(e.name) + '</div><div class="row-sub">' + escHtml(e.mode) + (e.isDir ? '' : ' · ' + e.sizeBytes + ' B') + '</div></div></div>';
+    }).join('') || '<div class="table-row"><div class="row-sub">(empty directory)</div></div>';
   } catch (e) {
-    list.innerHTML = '<div style="color:var(--err);font-size:12px;">' + escHtml(e.message) + '</div>';
+    list.innerHTML = '<div class="table-row"><div style="color:var(--err);font-size:12px;">' + escHtml(e.message) + '</div></div>';
   }
 }
 
@@ -1087,14 +1078,12 @@ async function saveRemoteFile() {
   } catch (e) { showToast('Save failed: ' + e.message); }
 }
 
-// --- Container Tailscale ---
 async function startContainerTailscale() {
   const key = document.getElementById('tsAuthKey').value.trim();
   await sendAction('tailscale_container_up:' + key);
   document.getElementById('tsAuthKey').value = '';
 }
 
-// --- Full Remote Settings ---
 async function saveAllSettings() {
   const payload = {
     executionMode: document.getElementById('setMode').value,
@@ -1108,6 +1097,7 @@ async function saveAllSettings() {
     autoStartOnBoot: document.getElementById('setAutoStart').value === 'true',
     wakeLockEnabled: document.getElementById('setWakeLock').value === 'true',
     desktopEnvironment: document.getElementById('setDe').value,
+    desktopUseTermuxX11: document.getElementById('setTermuxX11').value === 'true',
     pulseServer: document.getElementById('setPulse').value.trim()
   };
   try {
@@ -1129,7 +1119,7 @@ async function refreshDoctorAndLogs() {
   const [doc, logs] = await Promise.all([api('/api/doctor'), api('/api/logs')]);
   document.getElementById('doctorList').innerHTML = (doc.checks || []).map(c => {
     const cls = c.severity === 'PASS' ? 'ok' : (c.severity === 'FAIL' ? 'err' : 'warn');
-    return '<div class="svc-row"><div class="svc-meta"><span class="dot ' + cls + '"></span><div><div class="svc-name">' + escHtml(c.title) + '</div><div class="svc-desc">' + escHtml(c.value) + '</div></div></div><span class="pill ' + cls + '">' + c.severity + '</span></div>';
+    return '<div class="table-row"><div class="row-meta"><span class="dot ' + cls + '"></span><div><div class="row-title">' + escHtml(c.title) + '</div><div class="row-sub">' + escHtml(c.value) + '</div></div></div><span class="tag ' + cls + '">' + c.severity + '</span></div>';
   }).join('');
   document.getElementById('logsDump').textContent = (logs.logs || []).map(l => '[' + l.timestamp + '] [' + l.level + '] ' + l.tag + ': ' + l.message).join('\n') || '(no logs yet)';
 }

@@ -15,66 +15,67 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DesktopWindows
-import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.droiddeb.app.core.DesktopEnvironment
 import com.droiddeb.app.core.DroidDebUiState
-import com.droiddeb.app.core.ServiceHealth
-import com.droiddeb.app.ui.components.CopyableCommandBox
 import com.droiddeb.app.ui.components.CrimsonCard
 import com.droiddeb.app.ui.components.CrimsonPrimaryButton
 import com.droiddeb.app.ui.components.CrimsonSecondaryButton
 import com.droiddeb.app.ui.components.KeyValueRow
 import com.droiddeb.app.ui.components.SelectableChip
 import com.droiddeb.app.ui.components.StatusBadge
-import com.droiddeb.app.ui.components.StatusBanner
 import com.droiddeb.app.ui.theme.DroidDebColors
-import com.droiddeb.app.ui.theme.DroidDebShapes
 
 @Composable
 fun DesktopCodingScreen(
     state: DroidDebUiState,
-    setupCommands: Map<String, String>,
     onSelectDesktop: (DesktopEnvironment) -> Unit,
-    onUpdateX11: (String, String) -> Unit,
+    onSelectUseTermuxX11: (Boolean) -> Unit,
     onStartDesktop: () -> Unit,
     onStopDesktop: () -> Unit,
     onInstallDesktop: () -> Unit,
     onInstallCodingStack: () -> Unit,
     onInstallVsCode: () -> Unit,
     onLaunchVsCode: () -> Unit,
-    onOpenTermuxX11: () -> Unit,
-    onOpenBuiltInWebDesktop: () -> Unit
+    onOpenPhoneScreen: () -> Unit,
+    onOpenTermuxX11: () -> Unit
 ) {
-    var displayDraft by remember(state.settings.x11Display) { mutableStateOf(state.settings.x11Display) }
-    var pulseDraft by remember(state.settings.pulseServer) { mutableStateOf(state.settings.pulseServer) }
+    val deLabel = state.settings.desktopEnvironment.cliValue.uppercase()
+    val useX11 = state.settings.desktopUseTermuxX11
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        StatusBanner(
-            message = "Portable Linux PC on Your Phone Screen: XFCE4 / LXQt & VS Code render FULLSCREEN directly inside DroidDeb (NO browser, works on BOTH Root & Non-Root!) with full Bluetooth & USB OTG Wireless Keyboard + Mouse support.",
-            health = if (state.desktopGuiRunning || state.x11SocketDetected) ServiceHealth.RUNNING else ServiceHealth.WARNING
-        )
+        Column {
+            Text(
+                text = "Portable Desktop",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.5).sp,
+                color = DroidDebColors.TextPrimary
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Fullscreen Linux desktop directly on your phone screen · Wireless keyboard & mouse ready",
+                style = MaterialTheme.typography.bodySmall,
+                color = DroidDebColors.TextMuted
+            )
+        }
 
-        // 1. Desktop Environment Controller (XFCE4 / LXQt)
+        // 1. Desktop Session Card
         CrimsonCard(
-            title = "Portable Phone Desktop GUI (XFCE4 / LXQt)",
-            subtitle = "Runs directly inside DroidDeb fullscreen • Wireless KB/Mouse ready (Root & Non-Root)",
+            title = "Desktop Environment",
+            subtitle = "Auto-installs required packages on first launch (Root & Non-Root)",
             trailing = {
                 StatusBadge(
-                    label = if (state.desktopGuiRunning) "ACTIVE" else "READY",
-                    color = if (state.desktopGuiRunning) DroidDebColors.StatusHealthy else DroidDebColors.DebianCrimsonBright
+                    label = if (state.desktopGuiRunning) "RUNNING" else "STOPPED",
+                    color = if (state.desktopGuiRunning) DroidDebColors.StatusHealthy else DroidDebColors.TextMuted
                 )
             }
         ) {
@@ -92,60 +93,54 @@ fun DesktopCodingScreen(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
+            Text(text = "Display Engine", style = MaterialTheme.typography.bodySmall, color = DroidDebColors.TextMuted)
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = displayDraft,
-                    onValueChange = { displayDraft = it },
-                    label = { Text("DISPLAY") },
-                    singleLine = true,
-                    shape = DroidDebShapes.Control,
-                    colors = fieldColors(),
-                    modifier = Modifier.weight(0.4f)
+                SelectableChip(
+                    label = "Built-in Phone Screen",
+                    selected = !useX11,
+                    onClick = { onSelectUseTermuxX11(false) },
+                    modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
-                    value = pulseDraft,
-                    onValueChange = { pulseDraft = it },
-                    label = { Text("PULSE_SERVER") },
-                    singleLine = true,
-                    shape = DroidDebShapes.Control,
-                    colors = fieldColors(),
-                    modifier = Modifier.weight(0.6f)
+                SelectableChip(
+                    label = "Termux:X11 (${if (state.x11SocketDetected) "Live" else "Off"})",
+                    selected = useX11,
+                    onClick = { onSelectUseTermuxX11(true) },
+                    modifier = Modifier.weight(1f)
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
-            KeyValueRow(
-                key = "Phone Display Engine",
-                value = if (state.x11SocketDetected) "Termux:X11 Direct (${state.settings.x11Display})" else "DroidDeb Fullscreen Native Display"
-            )
-            KeyValueRow(key = "Wireless KB & Mouse", value = "Bluetooth & USB OTG supported (Right-Click + Esc)")
-            KeyValueRow(key = "Session PID", value = state.desktopGuiPid?.toString() ?: "Stopped")
-
             Spacer(Modifier.height(12.dp))
+            KeyValueRow(
+                key = "Session",
+                value = if (state.desktopGuiRunning) "Active · PID ${state.desktopGuiPid ?: "-"}" else "Idle"
+            )
+            KeyValueRow(
+                key = "Input",
+                value = "Touch + Bluetooth / USB OTG Keyboard & Mouse"
+            )
+
+            Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CrimsonPrimaryButton(
-                    text = if (state.isBusy) "Working..." else "Launch ${state.settings.desktopEnvironment.cliValue.uppercase()}",
-                    onClick = {
-                        onUpdateX11(displayDraft, pulseDraft)
-                        onStartDesktop()
-                    },
+                    text = if (state.isBusy) "Starting..." else "Launch $deLabel",
+                    onClick = onStartDesktop,
                     enabled = !state.isBusy,
                     icon = Icons.Outlined.DesktopWindows,
                     modifier = Modifier.weight(1f)
                 )
                 CrimsonSecondaryButton(
-                    text = "Stop GUI",
+                    text = "Stop",
                     onClick = onStopDesktop,
                     enabled = state.desktopGuiRunning && !state.isBusy,
-                    icon = Icons.Outlined.Stop,
-                    modifier = Modifier.weight(0.7f)
+                    icon = Icons.Outlined.Stop
                 )
             }
 
@@ -155,36 +150,27 @@ fun DesktopCodingScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CrimsonSecondaryButton(
-                    text = "Open Phone Screen",
-                    onClick = onOpenBuiltInWebDesktop,
-                    icon = Icons.Outlined.DesktopWindows,
+                    text = if (useX11) "Open Termux:X11" else "Open Phone Screen",
+                    onClick = if (useX11) onOpenTermuxX11 else onOpenPhoneScreen,
                     modifier = Modifier.weight(1f)
                 )
                 CrimsonSecondaryButton(
-                    text = "Termux:X11 (Optional)",
-                    onClick = onOpenTermuxX11,
-                    icon = Icons.Outlined.OpenInBrowser,
+                    text = "Install / Repair $deLabel",
+                    onClick = onInstallDesktop,
+                    enabled = !state.isBusy,
+                    icon = Icons.Outlined.CloudDownload,
                     modifier = Modifier.weight(1f)
                 )
             }
-
-            Spacer(Modifier.height(8.dp))
-            CrimsonSecondaryButton(
-                text = "1-Click Install / Repair ${state.settings.desktopEnvironment.cliValue.uppercase()} + X11/VNC",
-                onClick = onInstallDesktop,
-                enabled = !state.isBusy,
-                icon = Icons.Outlined.CloudDownload,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
 
-        // 2. 1-Click Coding Stack, OpenCode CLI & VS Code Installer Card
+        // 2. Developer Tools & VS Code Card
         CrimsonCard(
-            title = "1-Click Coding Stack, OpenCode CLI & VS Code",
-            subtitle = "Install Git, GCC/Make, Python 3, Node.js/npm, OpenCode CLI & VS Code directly"
+            title = "Coding Stack & VS Code",
+            subtitle = "Git, GCC/Make, Python 3, Node.js, OpenCode CLI & VS Code"
         ) {
             CrimsonPrimaryButton(
-                text = if (state.isBusy) "Installing (watch Logs)..." else "1-Click Install Coding Stack + OpenCode CLI",
+                text = if (state.isBusy) "Installing (check System → Doctor)..." else "Install Coding Stack + OpenCode CLI",
                 onClick = onInstallCodingStack,
                 enabled = !state.isBusy,
                 icon = Icons.Outlined.Terminal,
@@ -204,36 +190,12 @@ fun DesktopCodingScreen(
                 )
                 CrimsonSecondaryButton(
                     text = "Launch VS Code",
-                    onClick = {
-                        onUpdateX11(displayDraft, pulseDraft)
-                        onLaunchVsCode()
-                    },
+                    onClick = onLaunchVsCode,
                     enabled = !state.isBusy,
                     icon = Icons.Outlined.Code,
                     modifier = Modifier.weight(1f)
                 )
             }
-
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "Tip: Installations use apt & npm inside Debian (first run takes 1–4 minutes; progress streams live in Doctor & Logs).",
-                style = MaterialTheme.typography.bodySmall
-            )
-            Spacer(Modifier.height(8.dp))
-            CopyableCommandBox(
-                label = "Run OpenCode CLI in Quick Shell / SSH",
-                command = "opencode --version"
-            )
         }
     }
 }
-
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = DroidDebColors.DebianCrimsonBright,
-    unfocusedBorderColor = DroidDebColors.BorderSubtle,
-    focusedContainerColor = DroidDebColors.SurfaceElevated,
-    unfocusedContainerColor = DroidDebColors.SurfaceElevated,
-    focusedTextColor = DroidDebColors.TextPrimary,
-    unfocusedTextColor = DroidDebColors.TextPrimary
-)

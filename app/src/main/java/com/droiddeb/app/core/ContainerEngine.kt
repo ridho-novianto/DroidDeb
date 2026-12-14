@@ -104,7 +104,7 @@ class ContainerEngine(
                 echo "USER=$( grep -q "^${settings.containerUser}:" $escActive/etc/passwd 2>/dev/null && echo 1 || echo 0 )"
                 SSHP=""; if [ -f $escSshPid ]; then P=$(cat $escSshPid 2>/dev/null); kill -0 "${'$'}P" 2>/dev/null && SSHP="${'$'}P"; fi; echo "SSHPID=${'$'}SSHP"
                 GUIP=""; if [ -f $escGuiPid ]; then P=$(cat $escGuiPid 2>/dev/null); kill -0 "${'$'}P" 2>/dev/null && GUIP="${'$'}P"; fi; echo "GUIPID=${'$'}GUIP"
-                XDIR=""; for xd in /data/data/com.termux/files/usr/tmp/.X11-unix /data/user/0/com.termux/files/usr/tmp/.X11-unix /data/local/tmp/.X11-unix /tmp/.X11-unix; do if [ -d "${'$'}xd" ]; then XDIR="${'$'}xd"; break; fi; done; echo "X11DIR=${'$'}XDIR"
+                XDIR=""; for xd in /data/data/com.termux/files/usr/tmp/.X11-unix /data/user/0/com.termux/files/usr/tmp/.X11-unix /data/local/tmp/.X11-unix /tmp/.X11-unix; do if [ -S "${'$'}xd/X0" ]; then XDIR="${'$'}xd"; break; fi; done; echo "X11DIR=${'$'}XDIR"
             """.trimIndent()
             val res = commandRunner.run(listOf("sh", "-c", script), asRoot = true, timeoutSeconds = 8L)
             val map = parseKeyValues(res.stdout)
@@ -169,7 +169,7 @@ class ContainerEngine(
             "/tmp/.X11-unix",
             File(context.cacheDir, ".X11-unix").absolutePath
         )
-        return candidates.firstOrNull { File(it).isDirectory }
+        return candidates.firstOrNull { File(it, "X0").exists() }
     }
 
     private suspend fun detectX11SocketDirectoryLive(backend: ResolvedBackend): String? {
@@ -177,14 +177,14 @@ class ContainerEngine(
             val probe = commandRunner.run(
                 command = listOf(
                     "sh", "-c",
-                    "for xd in /data/data/com.termux/files/usr/tmp/.X11-unix /data/user/0/com.termux/files/usr/tmp/.X11-unix /data/local/tmp/.X11-unix /tmp/.X11-unix; do if [ -d \"\$xd\" ]; then echo \"\$xd\"; break; fi; done"
+                    "for xd in /data/data/com.termux/files/usr/tmp/.X11-unix /data/user/0/com.termux/files/usr/tmp/.X11-unix /data/local/tmp/.X11-unix /tmp/.X11-unix; do if [ -S \"\$xd/X0\" ]; then echo \"\$xd\"; break; fi; done"
                 ),
                 asRoot = true,
                 timeoutSeconds = 5L
             )
             val found = probe.stdout.trim().takeIf { it.isNotBlank() }
             cachedRootX11Dir = found
-            if (found != null) return found
+            return found
         }
         return detectX11SocketDirectory()
     }
@@ -312,10 +312,11 @@ class ContainerEngine(
         settings: AppSettings,
         user: String,
         displayVal: String?,
-        innerCommand: String
+        innerCommand: String,
+        bindX11Socket: Boolean = false
     ): Result<List<String>> {
         val rootfs = settings.effectiveRootfsPath(backend, settings.debianSuite)
-        val x11Dir = detectX11SocketDirectory()
+        val x11Dir = if (bindX11Socket) detectX11SocketDirectory() else null
 
         if (backend == ResolvedBackend.ROOT) {
             if (!isLauncherBinaryReady()) {
@@ -527,7 +528,7 @@ class ContainerEngine(
 
         val escapedCmd = args.joinToString(" ") { CommandRunner.shellEscape(it) }
         val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
-            "nohup $escapedCmd >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
+            "nohup $escapedCmd </dev/null >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
             "echo \$! > ${CommandRunner.shellEscape(pidFile)} && sleep 1 && cat ${CommandRunner.shellEscape(pidFile)}"
 
         logStore.info("MobileServer", "Starting sshd via ${backend.cliValue} on port $port...")
@@ -595,62 +596,73 @@ class ContainerEngine(
         settings: AppSettings,
         de: DesktopEnvironment = settings.desktopEnvironment
     ): Pair<CommandResult, Int?> {
-        val x11Dir = detectX11SocketDirectoryLive(backend)
+        val useTermuxX11 = settings.desktopUseTermuxX11
+        val x11Dir = if (useTermuxX11) detectX11SocketDirectoryLive(backend) else null
+
+        if (useTermuxX11 && x11Dir == null) {
+            val msg = "No live Termux:X11 X0 socket found. Start 'termux-x11 :0 &' in Termux first, or switch Display Engine to Built-in Phone Display."
+            logStore.warn("DesktopGUI", msg)
+            return CommandResult(1, "", msg) to null
+        }
         if (x11Dir != null) {
             prepareX11HostAccess(backend, x11Dir)
-            logStore.info("DesktopGUI", "Detected local Android X11 socket at $x11Dir")
-        } else {
-            logStore.info("DesktopGUI", "Termux:X11 socket not active — will use Built-in TigerVNC (:5901) + Web Display (:6080) fallback")
+            logStore.info("DesktopGUI", "Using live Termux:X11 socket at $x11Dir")
         }
 
-        // Check if desktop binary + gui helper are already installed; if not, auto-install on first launch!
-        val checkArgs = buildContainerExecArgs(
-            backend,
-            settings,
-            "root",
-            null,
+        // Verify desktop binary + Xtigervnc + websockify + gui launcher are all installed; auto-install if missing
+        val verifyExpr = if (useTermuxX11) {
             "command -v ${de.startBinary} >/dev/null 2>&1 && [ -x /usr/local/bin/droiddeb-start-gui ]"
-        ).getOrNull()
-        val isInstalled = if (checkArgs != null) {
-            commandRunner.run(checkArgs, asRoot = backend == ResolvedBackend.ROOT, timeoutSeconds = 10L).isSuccess
         } else {
-            false
+            "command -v ${de.startBinary} >/dev/null 2>&1 && command -v Xtigervnc >/dev/null 2>&1 && command -v websockify >/dev/null 2>&1 && [ -x /usr/local/bin/droiddeb-start-gui ]"
         }
+        val checkArgs = buildContainerExecArgs(backend, settings, "root", null, verifyExpr, bindX11Socket = false).getOrNull()
+        val isInstalled = checkArgs != null &&
+            runContainerCommand(backend, checkArgs, timeoutSeconds = 10L).isSuccess
 
         if (!isInstalled) {
-            logStore.info("DesktopGUI", "${de.label} not installed yet — running automatic first-time installation...")
+            logStore.info("DesktopGUI", "${de.label} components missing — running automatic first-time installation...")
             val prov = provisionDesktopEnvironment(backend, settings.copy(desktopEnvironment = de))
             if (!prov.isSuccess) {
                 val tail = prov.stderr.ifBlank { prov.stdout }.lines().filter { it.isNotBlank() }.takeLast(6).joinToString(" | ")
                 return CommandResult(prov.exitCode, prov.stdout, "Desktop auto-install failed: $tail") to null
             }
         } else {
-            // Repair ownership/modes inside the rootfs before launching as the non-root user.
-            runProvisioner(backend, settings, "base", noInstall = true, timeoutSeconds = 120L)
+            // Refresh helper + machine-id + user configs + permissions quickly (no apt)
+            runProvisioner(backend, settings.copy(desktopEnvironment = de), "desktop", noInstall = true, timeoutSeconds = 90L)
         }
         autoHealedRootfses.add(settings.effectiveRootfsPath(backend, settings.debianSuite))
 
-        // Stop any stale session before starting fresh
+        // Stop any stale session cleanly
         stopDesktopGui(backend, settings, de)
 
         val stateDir = stateDirFor(backend)
         val pidFile = "$stateDir/gui-${de.cliValue}.pid"
         val logFile = "$stateDir/gui-${de.cliValue}.log"
         val user = settings.containerUser
-        val inner = "export DISPLAY=${settings.x11Display} PULSE_SERVER=${settings.pulseServer} " +
+        val guiMode = if (useTermuxX11) "x11" else "builtin"
+        val displayVal = if (useTermuxX11) settings.x11Display else ":1"
+        val inner = "export DISPLAY=$displayVal PULSE_SERVER=${settings.pulseServer} " +
             "XDG_RUNTIME_DIR=/tmp/runtime-$user; " +
-            "exec /usr/local/bin/droiddeb-start-gui ${de.cliValue} auto"
+            "exec /usr/local/bin/droiddeb-start-gui ${de.cliValue} $guiMode"
 
-        val args = buildContainerExecArgs(backend, settings, user, settings.x11Display, inner).getOrElse { err ->
+        val args = buildContainerExecArgs(
+            backend = backend,
+            settings = settings,
+            user = user,
+            displayVal = displayVal,
+            innerCommand = inner,
+            bindX11Socket = useTermuxX11
+        ).getOrElse { err ->
             return CommandResult(1, "", err.message ?: "Error") to null
         }
+
         val escapedCmd = args.joinToString(" ") { CommandRunner.shellEscape(it) }
         val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
             ": > ${CommandRunner.shellEscape(logFile)} && " +
-            "nohup $escapedCmd >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
+            "nohup $escapedCmd </dev/null >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
             "echo \$! > ${CommandRunner.shellEscape(pidFile)}"
 
-        logStore.info("DesktopGUI", "Launching ${de.label} (${if (x11Dir != null) "Android X11 ${settings.x11Display}" else "Built-in VNC :5901 / Web :6080"})...")
+        logStore.info("DesktopGUI", "Launching ${de.label} ($guiMode mode)...")
         val res = commandRunner.run(
             command = listOf("sh", "-c", launchScript),
             env = if (backend == ResolvedBackend.NON_ROOT) buildNonRootHostEnv() else emptyMap(),
@@ -658,19 +670,35 @@ class ContainerEngine(
             timeoutSeconds = 20L,
             logTag = "DesktopGUI"
         )
-        commandRunner.run(command = listOf("sh", "-c", "sleep 2"), timeoutSeconds = 6L)
+
+        // Wait for display bridge (:6080 in builtin mode) or process liveness (x11 mode)
+        var ready = false
+        for (attempt in 0 until 12) {
+            if (!useTermuxX11) {
+                if (isLocalPortOpen(6080)) {
+                    ready = true
+                    break
+                }
+            } else {
+                if (attempt >= 2 && queryDesktopGuiPid(backend, settings, de) != null) {
+                    ready = true
+                    break
+                }
+            }
+            commandRunner.run(command = listOf("sh", "-c", "sleep 1"), timeoutSeconds = 5L)
+        }
 
         val pid = queryDesktopGuiPid(backend, settings, de)
-        val tail = readLogTail(backend, logFile, 8)
-        if (pid == null) {
-            logStore.error("DesktopGUI", "Session exited — $tail")
+        val tail = readLogTail(backend, logFile, 12)
+        if (pid == null || (!useTermuxX11 && !ready)) {
+            logStore.error("DesktopGUI", "${de.label} failed to become ready — $tail")
             return CommandResult(
                 if (res.isSuccess) 1 else res.exitCode,
                 res.stdout,
-                "Desktop ${de.cliValue} failed to start. $tail".trim()
+                "Desktop ${de.cliValue} failed: $tail".trim()
             ) to null
         }
-        logStore.info("DesktopGUI", "${de.label} active (PID $pid) • $tail")
+        logStore.info("DesktopGUI", "${de.label} READY (PID $pid, mode=$guiMode)")
         return res to pid
     }
 
@@ -871,7 +899,7 @@ class ContainerEngine(
         val escapedArgs = args.joinToString(" ") { CommandRunner.shellEscape(it) }
         val launchScript = "mkdir -p ${CommandRunner.shellEscape(stateDir)} && " +
             "printf '%s' ${CommandRunner.shellEscape(command)} > ${CommandRunner.shellEscape(cmdFile)} && " +
-            "nohup $escapedArgs >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
+            "nohup $escapedArgs </dev/null >> ${CommandRunner.shellEscape(logFile)} 2>&1 & " +
             "echo \$! > ${CommandRunner.shellEscape(pidFile)}"
         logStore.info("Daemon", "Starting custom daemon '$safeName': $command")
         return commandRunner.run(

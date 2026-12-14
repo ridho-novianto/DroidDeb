@@ -28,47 +28,39 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.DesktopWindows
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.HealthAndSafety
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droiddeb.app.core.CopyrightInfo
 import com.droiddeb.app.core.DroidDebUiState
 import com.droiddeb.app.core.NavSection
 import com.droiddeb.app.ui.DroidDebViewModel
-import com.droiddeb.app.ui.components.StatusBadge
 import com.droiddeb.app.ui.screens.ContainersRootfsScreen
 import com.droiddeb.app.ui.screens.DesktopCodingScreen
-import com.droiddeb.app.ui.screens.DoctorCopyrightScreen
-import com.droiddeb.app.ui.screens.MobileServerScreen
-import com.droiddeb.app.ui.screens.NetworkHardwareScreen
 import com.droiddeb.app.ui.screens.OverviewScreen
 import com.droiddeb.app.ui.screens.QuickShellScreen
-import com.droiddeb.app.ui.screens.WebControlScreen
+import com.droiddeb.app.ui.screens.SystemHubScreen
 import com.droiddeb.app.ui.theme.DroidDebColors
 import com.droiddeb.app.ui.theme.DroidDebShapes
-import kotlinx.coroutines.launch
+
+private val EXECUTIVE_TABS = listOf(
+    NavSection.OVERVIEW,
+    NavSection.CONTAINERS,
+    NavSection.DESKTOP_CODING,
+    NavSection.QUICK_SHELL,
+    NavSection.SYSTEM
+)
 
 @Composable
 fun DroidDebShell(
@@ -77,6 +69,14 @@ fun DroidDebShell(
     onPickLocalTarball: () -> Unit,
     onRequestBluetoothPermission: () -> Unit
 ) {
+    val activeTab = when (state.activeSection) {
+        NavSection.MOBILE_SERVER,
+        NavSection.NETWORK_HARDWARE,
+        NavSection.WEB_CONTROL,
+        NavSection.DOCTOR_COPYRIGHT -> NavSection.SYSTEM
+        else -> state.activeSection
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -87,62 +87,38 @@ fun DroidDebShell(
 
         if (isWideLayout) {
             Row(modifier = Modifier.fillMaxSize()) {
-                SidebarContent(
-                    activeSection = state.activeSection,
+                ExecutiveSidebar(
+                    activeTab = activeTab,
                     onSelect = { viewModel.selectSection(it) },
                     modifier = Modifier
-                        .width(236.dp)
+                        .width(216.dp)
                         .fillMaxHeight()
                 )
-                MainContentPane(
+                ExecutiveBody(
+                    activeTab = activeTab,
                     state = state,
                     viewModel = viewModel,
-                    showMenuButton = false,
                     showBottomBar = false,
-                    onMenuClick = {},
                     onPickLocalTarball = onPickLocalTarball,
                     onRequestBluetoothPermission = onRequestBluetoothPermission
                 )
             }
         } else {
-            val drawerState = rememberDrawerState(DrawerValue.Closed)
-            val scope = rememberCoroutineScope()
-
-            ModalNavigationDrawer(
-                drawerState = drawerState,
-                drawerContent = {
-                    ModalDrawerSheet(
-                        drawerContainerColor = DroidDebColors.BgSidebar,
-                        modifier = Modifier.width(268.dp)
-                    ) {
-                        SidebarContent(
-                            activeSection = state.activeSection,
-                            onSelect = { section ->
-                                viewModel.selectSection(section)
-                                scope.launch { drawerState.close() }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-            ) {
-                MainContentPane(
-                    state = state,
-                    viewModel = viewModel,
-                    showMenuButton = true,
-                    showBottomBar = true,
-                    onMenuClick = { scope.launch { drawerState.open() } },
-                    onPickLocalTarball = onPickLocalTarball,
-                    onRequestBluetoothPermission = onRequestBluetoothPermission
-                )
-            }
+            ExecutiveBody(
+                activeTab = activeTab,
+                state = state,
+                viewModel = viewModel,
+                showBottomBar = true,
+                onPickLocalTarball = onPickLocalTarball,
+                onRequestBluetoothPermission = onRequestBluetoothPermission
+            )
         }
     }
 }
 
 @Composable
-private fun SidebarContent(
-    activeSection: NavSection,
+private fun ExecutiveSidebar(
+    activeTab: NavSection,
     onSelect: (NavSection) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -150,71 +126,57 @@ private fun SidebarContent(
         modifier = modifier
             .background(DroidDebColors.BgSidebar)
             .border(1.dp, DroidDebColors.BorderSubtle)
-            .padding(14.dp)
+            .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(30.dp)
                     .clip(DroidDebShapes.Control)
-                    .background(DroidDebColors.DebianSoftFill)
-                    .border(1.dp, DroidDebColors.DebianCrimson, DroidDebShapes.Control),
+                    .background(DroidDebColors.DebianCrimson),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "DD",
+                    text = "D",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = DroidDebColors.DebianCrimsonBright
+                    fontWeight = FontWeight.Bold,
+                    color = DroidDebColors.TextPrimary
                 )
             }
             Spacer(Modifier.width(10.dp))
             Column {
                 Text(text = "DroidDeb", style = MaterialTheme.typography.titleMedium)
-                Text(text = "Debian Console v1.1", style = MaterialTheme.typography.bodySmall)
+                Text(text = "Executive Console", style = MaterialTheme.typography.bodySmall, color = DroidDebColors.TextMuted)
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         HorizontalDivider(color = DroidDebColors.BorderSubtle)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
-        Column(
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-        ) {
-            NavSection.entries.forEach { section ->
-                val selected = section == activeSection
-                val bg = if (selected) DroidDebColors.DebianSoftFill else DroidDebColors.BgSidebar
-                val border = if (selected) DroidDebColors.DebianCrimson else DroidDebColors.BgSidebar
-                val iconTint = if (selected) DroidDebColors.DebianCrimsonBright else DroidDebColors.TextMuted
-                val textColor = if (selected) DroidDebColors.TextPrimary else DroidDebColors.TextSecondary
-
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+            EXECUTIVE_TABS.forEach { tab ->
+                val selected = tab == activeTab
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(DroidDebShapes.Control)
-                        .background(bg)
-                        .border(1.dp, border, DroidDebShapes.Control)
-                        .clickable { onSelect(section) }
+                        .background(if (selected) DroidDebColors.SurfaceElevated else DroidDebColors.BgSidebar)
+                        .clickable { onSelect(tab) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = iconForSection(section),
-                        contentDescription = section.title,
-                        tint = iconTint,
+                        imageVector = iconForTab(tab),
+                        contentDescription = tab.title,
+                        tint = if (selected) DroidDebColors.DebianCrimsonBright else DroidDebColors.TextMuted,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = section.title,
+                        text = tab.title,
                         style = MaterialTheme.typography.titleSmall,
-                        color = textColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = if (selected) DroidDebColors.TextPrimary else DroidDebColors.TextSecondary
                     )
                 }
             }
@@ -231,70 +193,23 @@ private fun SidebarContent(
 }
 
 @Composable
-private fun MainContentPane(
+private fun ExecutiveBody(
+    activeTab: NavSection,
     state: DroidDebUiState,
     viewModel: DroidDebViewModel,
-    showMenuButton: Boolean,
     showBottomBar: Boolean,
-    onMenuClick: () -> Unit,
     onPickLocalTarball: () -> Unit,
     onRequestBluetoothPermission: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        // Sleek Top Console Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(DroidDebColors.BgSidebar)
-                .border(1.dp, DroidDebColors.BorderSubtle)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                if (showMenuButton) {
-                    IconButton(onClick = onMenuClick) {
-                        Icon(
-                            imageVector = Icons.Outlined.Menu,
-                            contentDescription = "Menu",
-                            tint = DroidDebColors.TextPrimary
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = state.activeSection.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${state.resolvedBackend.cliValue.uppercase()} • Debian ${if (state.settings.debianSuite == "trixie") "13" else "12"}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(8.dp))
-            StatusBadge(
-                label = if (state.sshdRunning) "SSH :${state.settings.effectiveSshPort(state.resolvedBackend)}" else "STANDBY",
-                color = if (state.sshdRunning) DroidDebColors.StatusHealthy else DroidDebColors.DebianCrimsonBright,
-                fillColor = if (state.sshdRunning) DroidDebColors.StatusHealthyFill else DroidDebColors.DebianSoftFill
-            )
-        }
-
-        // Scrollable Screen Content
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
-            when (state.activeSection) {
+            when (activeTab) {
                 NavSection.OVERVIEW -> OverviewScreen(
                     state = state,
                     onRefresh = { viewModel.refreshAll(runDoctor = true) },
@@ -320,39 +235,18 @@ private fun MainContentPane(
                     onImportLocalTarball = onPickLocalTarball,
                     onApplyCompat = { viewModel.applyAndroidCompatLayer() }
                 )
-                NavSection.MOBILE_SERVER -> MobileServerScreen(
-                    state = state,
-                    onStartServer = { viewModel.startMobileServer() },
-                    onStopServer = { viewModel.stopMobileServer() },
-                    onUpdateSshPort = { viewModel.updateSshPort(it) },
-                    onToggleWakeLock = { viewModel.toggleWakeLock(it) },
-                    onUpdateSshPassword = { viewModel.updateSshPassword(it) },
-                    onToggleRootLogin = { viewModel.toggleRootSshLogin(it) },
-                    onToggleAutoStart = { viewModel.toggleAutoStartOnBoot(it) },
-                    onRepairSsh = { viewModel.repairSshServer() }
-                )
-                NavSection.NETWORK_HARDWARE -> NetworkHardwareScreen(
-                    state = state,
-                    setupCommands = viewModel.getSetupCommands(),
-                    onRefresh = { viewModel.refreshAll(runDoctor = true) },
-                    onOpenTailscale = { viewModel.openTailscaleApp() },
-                    onRequestUsbPermission = { viewModel.requestUsbPermission(it) },
-                    onRequestBluetoothPermission = onRequestBluetoothPermission,
-                    onOpenAndroidSettings = { viewModel.openAndroidSettings(it) }
-                )
                 NavSection.DESKTOP_CODING -> DesktopCodingScreen(
                     state = state,
-                    setupCommands = viewModel.getSetupCommands(),
                     onSelectDesktop = { viewModel.setDesktopEnvironment(it) },
-                    onUpdateX11 = { d, p -> viewModel.updateX11Config(d, p) },
+                    onSelectUseTermuxX11 = { viewModel.setDesktopUseTermuxX11(it) },
                     onStartDesktop = { viewModel.startDesktopGui() },
                     onStopDesktop = { viewModel.stopDesktopGui() },
                     onInstallDesktop = { viewModel.installDesktopEnvironment() },
                     onInstallCodingStack = { viewModel.installCodingStack() },
                     onInstallVsCode = { viewModel.installVsCode() },
                     onLaunchVsCode = { viewModel.launchVsCodeLocalAndroid() },
-                    onOpenTermuxX11 = { viewModel.openTermuxX11App() },
-                    onOpenBuiltInWebDesktop = { viewModel.openPortablePhoneDesktop() }
+                    onOpenPhoneScreen = { viewModel.openPortablePhoneDesktop() },
+                    onOpenTermuxX11 = { viewModel.openTermuxX11App() }
                 )
                 NavSection.QUICK_SHELL -> QuickShellScreen(
                     state = state,
@@ -360,60 +254,42 @@ private fun MainContentPane(
                     onRunCommand = { viewModel.executeQuickShell(it) },
                     onClearHistory = { viewModel.clearShellHistory() }
                 )
-                NavSection.WEB_CONTROL -> WebControlScreen(
+                else -> SystemHubScreen(
                     state = state,
-                    onStartWeb = { viewModel.startWebControl() },
-                    onStopWeb = { viewModel.stopWebControl() },
-                    onUpdatePort = { viewModel.updateWebControlPort(it) },
-                    onUpdateToken = { viewModel.updateWebControlToken(it) },
-                    onResetDefaultPassword = { viewModel.resetWebPasswordToDefault() }
-                )
-                NavSection.DOCTOR_COPYRIGHT -> DoctorCopyrightScreen(
-                    state = state,
-                    onRunDoctor = { viewModel.refreshAll(runDoctor = true) },
-                    onClearLogs = { viewModel.clearLogs() }
+                    viewModel = viewModel,
+                    onRequestBluetoothPermission = onRequestBluetoothPermission
                 )
             }
             Spacer(Modifier.height(16.dp))
         }
 
-        // Compact Bottom Navigation Bar on Phones
         if (showBottomBar) {
-            val primaryTabs = listOf(
-                NavSection.OVERVIEW,
-                NavSection.CONTAINERS,
-                NavSection.MOBILE_SERVER,
-                NavSection.NETWORK_HARDWARE,
-                NavSection.QUICK_SHELL
-            )
+            HorizontalDivider(color = DroidDebColors.BorderSubtle)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(DroidDebColors.BgSidebar)
-                    .border(1.dp, DroidDebColors.BorderSubtle)
                     .navigationBarsPadding()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceAround
             ) {
-                primaryTabs.forEach { tab ->
-                    val selected = tab == state.activeSection
-                    val tint = if (selected) DroidDebColors.DebianCrimsonBright else DroidDebColors.TextMuted
+                EXECUTIVE_TABS.forEach { tab ->
+                    val selected = tab == activeTab
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .clip(DroidDebShapes.Control)
-                            .background(if (selected) DroidDebColors.DebianSoftFill else DroidDebColors.BgSidebar)
                             .clickable { viewModel.selectSection(tab) }
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
-                            imageVector = iconForSection(tab),
+                            imageVector = iconForTab(tab),
                             contentDescription = tab.shortLabel,
-                            tint = tint,
-                            modifier = Modifier.size(18.dp)
+                            tint = if (selected) DroidDebColors.DebianCrimsonBright else DroidDebColors.TextMuted,
+                            modifier = Modifier.size(19.dp)
                         )
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.height(3.dp))
                         Text(
                             text = tab.shortLabel,
                             style = MaterialTheme.typography.labelSmall,
@@ -427,13 +303,10 @@ private fun MainContentPane(
     }
 }
 
-private fun iconForSection(section: NavSection): ImageVector = when (section) {
+private fun iconForTab(tab: NavSection): ImageVector = when (tab) {
     NavSection.OVERVIEW -> Icons.Outlined.Dashboard
     NavSection.CONTAINERS -> Icons.Outlined.Layers
-    NavSection.MOBILE_SERVER -> Icons.Outlined.Dns
-    NavSection.NETWORK_HARDWARE -> Icons.Outlined.Hub
     NavSection.DESKTOP_CODING -> Icons.Outlined.DesktopWindows
     NavSection.QUICK_SHELL -> Icons.Outlined.Terminal
-    NavSection.WEB_CONTROL -> Icons.Outlined.Public
-    NavSection.DOCTOR_COPYRIGHT -> Icons.Outlined.HealthAndSafety
+    else -> Icons.Outlined.Settings
 }

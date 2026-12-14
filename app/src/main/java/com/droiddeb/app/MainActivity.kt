@@ -48,8 +48,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF10090C.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(0xFF160C10.toInt())
+            statusBarStyle = SystemBarStyle.dark(0xFF0B0A0C.toInt()),
+            navigationBarStyle = SystemBarStyle.dark(0xFF111013.toInt())
         )
 
         requestNotificationPermissionIfNeeded()

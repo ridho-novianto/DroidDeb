@@ -405,6 +405,14 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         logStore.info("DesktopGUI", "Selected desktop environment: ${de.label}")
     }
 
+    fun setDesktopUseTermuxX11(useTermuxX11: Boolean) {
+        settingsRepo.update { it.copy(desktopUseTermuxX11 = useTermuxX11) }
+        logStore.info(
+            "DesktopGUI",
+            "Desktop display engine set to ${if (useTermuxX11) "Termux:X11 (:0)" else "Built-in Fullscreen Phone Display"}"
+        )
+    }
+
     fun updateX11Config(display: String, pulse: String) {
         val cleanDisplay = display.trim().ifBlank { ":0" }
         val cleanPulse = pulse.trim().ifBlank { "127.0.0.1:4713" }
@@ -436,7 +444,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             rebuildDerivedLists()
 
             if (running && openOnPhoneScreen) {
-                if (engine.detectX11SocketDirectory() != null && hardwareMonitor.launchAppPackage("com.termux.x11")) {
+                if (state.settings.desktopUseTermuxX11 && hardwareMonitor.launchAppPackage("com.termux.x11")) {
                     logStore.info("DesktopGUI", "Opened Termux:X11 direct Android X11 display")
                 } else {
                     logStore.info("DesktopGUI", "Opening fullscreen portable DesktopDisplayActivity on phone screen")
@@ -448,7 +456,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
 
     fun openPortablePhoneDesktop() {
         val state = _uiState.value
-        if (state.x11SocketDetected && hardwareMonitor.launchAppPackage("com.termux.x11")) {
+        if (state.settings.desktopUseTermuxX11 && hardwareMonitor.launchAppPackage("com.termux.x11")) {
             return
         }
         DesktopDisplayActivity.launch(appContext, state.settings.desktopEnvironment.cliValue.uppercase())
@@ -714,15 +722,20 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                 ),
                 ServiceItem(
                     id = "gui",
-                    name = "Android X11 Desktop (${state.settings.desktopEnvironment.cliValue.uppercase()})",
-                    description = "Direct display via /tmp/.X11-unix (${state.settings.x11Display})",
+                    name = "Portable Desktop (${state.settings.desktopEnvironment.cliValue.uppercase()})",
+                    description = if (state.settings.desktopUseTermuxX11) "Termux:X11 (${state.settings.x11Display})" else "Built-in fullscreen phone display",
                     pid = state.desktopGuiPid,
                     health = when {
                         state.desktopGuiRunning -> ServiceHealth.RUNNING
-                        state.x11SocketDetected -> ServiceHealth.STOPPED
-                        else -> ServiceHealth.WARNING
+                        state.settings.desktopUseTermuxX11 && !state.x11SocketDetected -> ServiceHealth.WARNING
+                        else -> ServiceHealth.STOPPED
                     },
-                    detail = if (state.desktopGuiRunning) "DISPLAY=${state.settings.x11Display}" else if (state.x11SocketDetected) "Termux:X11 Ready" else "Start Termux:X11"
+                    detail = when {
+                        state.desktopGuiRunning && state.settings.desktopUseTermuxX11 -> "Termux:X11 ${state.settings.x11Display}"
+                        state.desktopGuiRunning -> "Phone Screen Active"
+                        state.settings.desktopUseTermuxX11 -> if (state.x11SocketDetected) "Termux:X11 Ready" else "Open Termux:X11"
+                        else -> "Built-in Ready"
+                    }
                 ),
                 ServiceItem(
                     id = "tailscale",
@@ -809,6 +822,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
               "wakeLockHeld": ${s.wakeLockHeld},
               "desktopGuiRunning": ${s.desktopGuiRunning},
               "desktopEnvironment": "${s.settings.desktopEnvironment.cliValue}",
+              "desktopUseTermuxX11": ${s.settings.desktopUseTermuxX11},
               "x11SocketDetected": ${s.x11SocketDetected},
               "statusBanner": "${EmbeddedWebControlServer.jsonEscape(s.statusBannerMessage)}",
               "rootfs": {
@@ -1032,6 +1046,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                 val nextAutoStart = if (obj.has("autoStartOnBoot")) obj.optBoolean("autoStartOnBoot", cur.autoStartOnBoot) else cur.autoStartOnBoot
                 val nextWakeLock = if (obj.has("wakeLockEnabled")) obj.optBoolean("wakeLockEnabled", cur.wakeLockEnabled) else cur.wakeLockEnabled
                 val nextDe = obj.optString("desktopEnvironment", "").takeIf { it.isNotBlank() }?.let { DesktopEnvironment.fromCli(it) } ?: cur.desktopEnvironment
+                val nextTermuxX11 = if (obj.has("desktopUseTermuxX11")) obj.optBoolean("desktopUseTermuxX11", cur.desktopUseTermuxX11) else cur.desktopUseTermuxX11
                 val nextPulse = obj.optString("pulseServer", "").trim().ifBlank { cur.pulseServer }
 
                 if (nextRootPort != cur.rootSshPort || nextNonRootPort != cur.nonRootSshPort || nextSshPass != cur.sshPassword || nextRootLogin != cur.rootSshLogin) {
@@ -1049,6 +1064,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                     autoStartOnBoot = nextAutoStart,
                     wakeLockEnabled = nextWakeLock,
                     desktopEnvironment = nextDe,
+                    desktopUseTermuxX11 = nextTermuxX11,
                     pulseServer = nextPulse
                 )
             }

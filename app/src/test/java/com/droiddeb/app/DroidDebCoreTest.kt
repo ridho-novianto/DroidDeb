@@ -93,7 +93,16 @@ class DroidDebCoreTest {
     fun navigationIncludesQuickShellAndNetworkHardware() {
         assertTrue(NavSection.entries.contains(NavSection.QUICK_SHELL))
         assertTrue(NavSection.entries.contains(NavSection.NETWORK_HARDWARE))
+        assertTrue(NavSection.entries.contains(NavSection.SYSTEM))
         assertEquals(3, ShellTarget.entries.size)
+    }
+
+    @Test
+    fun desktopDefaultsToBuiltInPhoneDisplay() {
+        val defaults = AppSettings()
+        assertFalse(defaults.desktopUseTermuxX11)
+        assertEquals("droiddeb", defaults.sshPassword)
+        assertEquals("droiddeb", defaults.webControlToken)
     }
 
     @Test

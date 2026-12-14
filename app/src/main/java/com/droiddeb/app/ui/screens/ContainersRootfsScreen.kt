@@ -11,15 +11,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.droiddeb.app.core.DroidDebUiState
 import com.droiddeb.app.core.ExecutionMode
 import com.droiddeb.app.ui.components.CrimsonCard
@@ -45,11 +50,25 @@ fun ContainersRootfsScreen(
     val install = state.installProgress
     val activeSuiteName = if (state.settings.debianSuite == "trixie") "Debian 13 (Trixie)" else "Debian 12 (Bookworm)"
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // 1. Dual-Backend Mode Selector
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Debian",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = DroidDebColors.TextPrimary
+            )
+            Text(
+                text = "${state.resolvedBackend.displayName} · ${state.telemetry.debianArch}",
+                style = MaterialTheme.typography.bodySmall,
+                color = DroidDebColors.TextMuted
+            )
+        }
+
+        // 1. Execution Mode
         CrimsonCard(
-            title = "Dual-Backend Execution Mode",
-            subtitle = "Auto detects su/root; manual override forces Root (unshare + chroot) or Non-Root (PRoot)",
+            title = "Runtime Backend",
+            subtitle = "Auto picks su when available; override manually anytime",
             trailing = {
                 StatusBadge(
                     label = if (state.suAvailable) "su OK" else "Non-Root",
@@ -166,18 +185,22 @@ fun ContainersRootfsScreen(
 @Composable
 private fun CompatStatusRow(label: String, ok: Boolean) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
+            color = DroidDebColors.TextPrimary,
             modifier = Modifier.weight(1f)
         )
         StatusBadge(
-            label = if (ok) "OK" else "MISSING",
+            label = if (ok) "OK" else "Missing",
             color = if (ok) DroidDebColors.StatusHealthy else DroidDebColors.StatusWarning
         )
     }
-    Spacer(Modifier.height(6.dp))
+    HorizontalDivider(color = DroidDebColors.BorderSubtle)
 }
