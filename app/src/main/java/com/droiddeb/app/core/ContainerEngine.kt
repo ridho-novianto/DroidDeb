@@ -761,11 +761,16 @@ class ContainerEngine(
             logStore.info("DesktopGUI", "Using live Termux:X11 socket at $x11Dir")
         }
 
-        // Verify desktop binary + Xtigervnc + websockify + gui launcher are all installed; auto-install if missing
-        val verifyExpr = if (useTermuxX11) {
-            "command -v ${de.startBinary} >/dev/null 2>&1 && [ -x /usr/local/bin/droiddeb-start-gui ]"
+        // Verify core desktop WM + panel + Xtigervnc + gui launcher are installed; auto-install if missing
+        val wmPanelExpr = if (de == DesktopEnvironment.LXQT) {
+            "command -v startlxqt >/dev/null 2>&1 && command -v openbox >/dev/null 2>&1 && command -v lxqt-panel >/dev/null 2>&1"
         } else {
-            "command -v ${de.startBinary} >/dev/null 2>&1 && command -v Xtigervnc >/dev/null 2>&1 && command -v websockify >/dev/null 2>&1 && [ -x /usr/local/bin/droiddeb-start-gui ]"
+            "command -v startxfce4 >/dev/null 2>&1 && command -v xfwm4 >/dev/null 2>&1 && command -v xfce4-panel >/dev/null 2>&1"
+        }
+        val verifyExpr = if (useTermuxX11) {
+            "$wmPanelExpr && [ -x /usr/local/bin/droiddeb-start-gui ]"
+        } else {
+            "$wmPanelExpr && command -v Xtigervnc >/dev/null 2>&1 && [ -x /usr/local/bin/droiddeb-start-gui ]"
         }
         val checkArgs = buildContainerExecArgs(backend, settings, "root", null, verifyExpr, bindX11Socket = false).getOrNull()
         val isInstalled = checkArgs != null &&
@@ -824,12 +829,12 @@ class ContainerEngine(
             logTag = "DesktopGUI"
         )
 
-        // Wait for display bridge (:6080 in builtin mode; PRoot needs extra seconds for Python websockify)
-        val maxWaitSec = if (backend == ResolvedBackend.NON_ROOT) 40 else 20
+        // Wait for direct local VNC framebuffer (:5901) — no slow Python websockify needed!
+        val maxWaitSec = if (backend == ResolvedBackend.NON_ROOT) 30 else 20
         var ready = false
         for (attempt in 0 until maxWaitSec) {
             if (!useTermuxX11) {
-                if (isLocalPortOpen(6080)) {
+                if (isLocalPortOpen(5901)) {
                     ready = true
                     break
                 }

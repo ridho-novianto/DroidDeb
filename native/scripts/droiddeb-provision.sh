@@ -475,11 +475,12 @@ else
     mkdir -p /tmp/.X11-unix /dev/shm 2>/dev/null || true
     chmod 1777 /tmp /tmp/.X11-unix /dev/shm 2>/dev/null || true
 
-    # Launch Xtigervnc with loopback TCP X11 (-localhost -listen tcp) so Non-Root PRoot
-    # never suffers from Android Unix/abstract socket translation failures.
+    # Launch Xtigervnc with loopback TCP X11 (-localhost -listen tcp -ac) so Non-Root PRoot
+    # never suffers from Xauthority rejections or Android Unix/abstract socket issues.
     Xtigervnc :1 \
         -localhost \
         -listen tcp \
+        -ac \
         -rfbport 5901 \
         -geometry 1280x720 \
         -depth 24 \
@@ -495,6 +496,7 @@ else
         # Fallback if an older Xtigervnc build rejects -listen tcp
         Xtigervnc :1 \
             -localhost \
+            -ac \
             -rfbport 5901 \
             -geometry 1280x720 \
             -depth 24 \
@@ -536,54 +538,45 @@ else
         export DISPLAY=":1"
     fi
     printf '%s\n' "$DISPLAY" > /tmp/droiddeb-active-display
-    echo "[droiddeb-gui] Xtigervnc active on DISPLAY=$DISPLAY (VNC 127.0.0.1:5901, backend=${DROIDDEB_BACKEND:-auto})"
-
-    # Start local noVNC bridge for DroidDeb's native DesktopDisplayActivity (127.0.0.1:6080)
-    if [[ ! -d /usr/share/novnc ]]; then
-        echo "[droiddeb-gui] ERROR: /usr/share/novnc missing" >&2
-        exit 4
-    fi
-    if command -v websockify >/dev/null 2>&1; then
-        websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901 >/tmp/droiddeb-novnc.log 2>&1 &
-        NOVNC_PID=$!
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 -m websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901 >/tmp/droiddeb-novnc.log 2>&1 &
-        NOVNC_PID=$!
-    else
-        echo "[droiddeb-gui] ERROR: websockify not installed" >&2
-        exit 4
-    fi
-
-    # Wait up to 15s for websockify to bind 127.0.0.1:6080
-    WS_READY=0
-    for _ in $(seq 1 30); do
-        if ! kill -0 "$NOVNC_PID" 2>/dev/null; then
-            echo "[droiddeb-gui] ERROR: websockify exited early:" >&2
-            cat /tmp/droiddeb-novnc.log >&2 || true
-            exit 4
-        fi
-        if tcp_port_open 6080; then
-            WS_READY=1
-            break
-        fi
-        sleep 0.5
-    done
-    if [[ "$WS_READY" -ne 1 ]]; then
-        echo "[droiddeb-gui] ERROR: websockify :6080 timed out:" >&2
-        cat /tmp/droiddeb-novnc.log >&2 || true
-        exit 4
-    fi
-    echo "[droiddeb-gui] Built-in phone display bridge ready on 127.0.0.1:6080"
+    echo "[droiddeb-gui] Native VNC display ready on 127.0.0.1:5901 (DISPLAY=$DISPLAY, backend=${DROIDDEB_BACKEND:-auto})"
 fi
 
-# Start desktop session cleanly with D-Bus
-echo "[droiddeb-gui] Starting $START_BIN on DISPLAY=$DISPLAY..."
-if command -v dbus-run-session >/dev/null 2>&1; then
-    dbus-run-session -- "$START_BIN"
-elif command -v dbus-launch >/dev/null 2>&1; then
-    dbus-launch --exit-with-session "$START_BIN"
+# Allow local clients & paint dark Obsidian root background immediately (never raw X11 grey)
+command -v xhost >/dev/null 2>&1 && xhost +local: >/dev/null 2>&1 || true
+command -v xsetroot >/dev/null 2>&1 && xsetroot -solid '#141218' >/dev/null 2>&1 || true
+
+# Start explicit session D-Bus daemon (works reliably inside PRoot & chroot)
+if command -v dbus-launch >/dev/null 2>&1; then
+    eval "$(dbus-launch --sh-syntax 2>/dev/null || true)"
+    export DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID
+fi
+
+echo "[droiddeb-gui] Starting $DE session on DISPLAY=$DISPLAY..."
+SESSION_PID=""
+if [[ "$DE" == "lxqt" ]]; then
+    if command -v openbox >/dev/null 2>&1; then
+        openbox >/tmp/droiddeb-wm.log 2>&1 &
+        sleep 0.6
+    fi
+    startlxqt >/tmp/droiddeb-session.log 2>&1 &
+    SESSION_PID=$!
+    sleep 4
+    pgrep -x openbox >/dev/null 2>&1 || { command -v openbox >/dev/null 2>&1 && openbox >/tmp/droiddeb-wm.log 2>&1 & }
+    pgrep -x lxqt-panel >/dev/null 2>&1 || { command -v lxqt-panel >/dev/null 2>&1 && lxqt-panel >/tmp/droiddeb-panel.log 2>&1 & }
+    pgrep -f 'pcmanfm-qt.*desktop' >/dev/null 2>&1 || { command -v pcmanfm-qt >/dev/null 2>&1 && pcmanfm-qt --desktop >/tmp/droiddeb-desk.log 2>&1 & }
 else
-    "$START_BIN"
+    startxfce4 >/tmp/droiddeb-session.log 2>&1 &
+    SESSION_PID=$!
+    sleep 4
+    pgrep -x xfwm4 >/dev/null 2>&1 || { command -v xfwm4 >/dev/null 2>&1 && xfwm4 --compositor=off >/tmp/droiddeb-wm.log 2>&1 & }
+    pgrep -x xfce4-panel >/dev/null 2>&1 || { command -v xfce4-panel >/dev/null 2>&1 && xfce4-panel >/tmp/droiddeb-panel.log 2>&1 & }
+    pgrep -x xfdesktop >/dev/null 2>&1 || { command -v xfdesktop >/dev/null 2>&1 && xfdesktop >/tmp/droiddeb-desk.log 2>&1 & }
+fi
+
+if [[ -n "$VNC_PID" ]]; then
+    wait "$VNC_PID"
+elif [[ -n "$SESSION_PID" ]]; then
+    wait "$SESSION_PID"
 fi
 EOF
     chmod 0755 /usr/local/bin/droiddeb-start-gui
@@ -596,17 +589,20 @@ ensure_desktop() {
         apt_install dbus dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils xkb-data \
             xfonts-base fonts-dejavu-core adwaita-icon-theme hicolor-icon-theme \
             shared-mime-info desktop-file-utils pulseaudio-utils \
-            tigervnc-standalone-server novnc websockify python3-websockify \
-            || apt_install dbus dbus-x11 xauth x11-xkb-utils xkb-data xfonts-base \
-               fonts-dejavu-core adwaita-icon-theme tigervnc-standalone-server novnc websockify \
+            tigervnc-standalone-server xterm \
+            || apt_install dbus dbus-x11 xauth x11-xserver-utils x11-xkb-utils xkb-data \
+               xfonts-base fonts-dejavu-core adwaita-icon-theme tigervnc-standalone-server \
             || warn "some desktop base packages could not be installed"
 
         if [[ "$DE" == "xfce4" ]]; then
-            apt_install xfce4 xfce4-terminal thunar mousepad dbus-x11 \
+            apt_install xfce4 xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings \
+                xfconf xfce4-terminal thunar mousepad dbus-x11 \
+                || apt_install xfce4 xfwm4 xfce4-panel xfdesktop4 xfce4-terminal dbus-x11 \
                 || warn "XFCE4 install failed"
         else
-            apt_install lxqt-core lxqt-session lxqt-panel openbox qterminal pcmanfm-qt dbus-x11 \
-                || apt_install lxqt-core openbox qterminal pcmanfm-qt dbus-x11 \
+            apt_install lxqt-core lxqt-session lxqt-panel lxqt-config openbox qterminal \
+                pcmanfm-qt libxcb-xinerama0 libxcb-cursor0 libxkbcommon-x11-0 dbus-x11 \
+                || apt_install lxqt-core lxqt-panel openbox qterminal pcmanfm-qt dbus-x11 \
                 || warn "LXQt install failed"
         fi
     fi
@@ -620,7 +616,7 @@ ensure_desktop() {
     local start_bin="startxfce4"
     [[ "$DE" == "lxqt" ]] && start_bin="startlxqt"
     if have "$start_bin"; then
-        log "Desktop $DE ready (Built-in Phone Display + Termux:X11)"
+        log "Desktop $DE ready (Native Phone Display + Termux:X11)"
         return 0
     fi
     warn "$start_bin not found"

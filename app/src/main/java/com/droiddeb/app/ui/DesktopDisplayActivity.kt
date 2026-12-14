@@ -5,21 +5,24 @@
 
 package com.droiddeb.app.ui
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Bundle
+import android.text.InputType
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Stop
@@ -48,7 +52,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,25 +75,27 @@ import com.droiddeb.app.ui.components.DroidDebBrandLogo
 import com.droiddeb.app.ui.theme.DroidDebColors
 import com.droiddeb.app.ui.theme.DroidDebShapes
 import com.droiddeb.app.ui.theme.DroidDebTheme
+import com.droiddeb.app.ui.vnc.NativeVncClient
+import com.droiddeb.app.ui.vnc.VncConnectionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.InetSocketAddress
-import java.net.Socket
 
 /**
- * Fullscreen Portable Linux Desktop Display rendered directly inside DroidDeb on the phone screen
- * (supports both Root and Non-Root modes, Bluetooth/USB OTG wireless keyboard & mouse, right-click,
- * scroll wheel, and dynamic resolution scaling — never leaves DroidDeb for an external browser).
+ * Native Fullscreen Portable Linux Desktop Display rendered directly inside DroidDeb on the phone
+ * screen via pure Kotlin RFB/VNC over local loopback (127.0.0.1:5901).
+ *
+ * Works identically on Android 8.0–15 (Root & Non-Root PRoot), requires ZERO browser, ZERO WebView,
+ * and ZERO Python websockify — with full Bluetooth & USB OTG wireless mouse + keyboard support.
  */
 class DesktopDisplayActivity : ComponentActivity() {
 
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var displayWebView: WebView? = null
+    private lateinit var vncClient: NativeVncClient
+    private var canvasView: NativeDesktopCanvasView? = null
     private var isLandscape = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,30 +104,29 @@ class DesktopDisplayActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersiveFullscreen()
 
-        // Intercept Back / Escape / Mouse Right-Click so wireless mouse right-click & Esc
-        // stay inside XFCE4/LXQt/VS Code instead of accidentally closing the desktop!
+        vncClient = NativeVncClient(host = "127.0.0.1", port = 5901)
+
+        // Intercept Back / Escape so wireless mouse right-click or Esc stays inside Linux desktop
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                // Inject Escape key into active desktop canvas; users exit via the top-right DD pill.
-                displayWebView?.evaluateJavascript(
-                    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,bubbles:true}));",
-                    null
-                )
+                vncClient.sendKeySym(0xFF1B, true)
+                vncClient.sendKeySym(0xFF1B, false)
             }
         })
 
         val deName = intent.getStringExtra(EXTRA_DE_NAME) ?: "XFCE4"
-        val displayUrl = intent.getStringExtra(EXTRA_DISPLAY_URL) ?: LOCAL_LOOPBACK_DISPLAY_URL
 
         setContent {
             DroidDebTheme {
-                PortableDesktopScreen(
+                NativePortableDesktopScreen(
                     deName = deName,
-                    displayUrl = displayUrl,
-                    onWebViewReady = { wv -> displayWebView = wv },
+                    vncClient = vncClient,
+                    onCanvasReady = { view -> canvasView = view },
                     onToggleSoftKeyboard = { toggleSoftKeyboard() },
+                    onRightClickAtPointer = { canvasView?.triggerRightClickAtLastPointer() },
                     onLaunchVsCode = { launchVsCodeOnDesktop() },
                     onToggleRotation = { toggleOrientation() },
+                    onReconnect = { vncClient.reconnect() },
                     onMinimize = { finish() },
                     onStopAndExit = { stopDesktopAndExit() }
                 )
@@ -131,35 +138,23 @@ class DesktopDisplayActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             enableImmersiveFullscreen()
-            displayWebView?.requestFocus()
+            canvasView?.requestFocus()
         }
-    }
-
-    override fun dispatchGenericMotionEvent(ev: MotionEvent?): Boolean {
-        // Keep wireless mouse pointer/scroll/right-click routed directly into desktop canvas
-        if (ev != null && (ev.source and android.view.InputDevice.SOURCE_MOUSE) != 0) {
-            displayWebView?.requestFocus()
-        }
-        return super.dispatchGenericMotionEvent(ev)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Route hardware wireless keyboard shortcuts directly to the desktop view
-        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                displayWebView?.evaluateJavascript(
-                    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,bubbles:true}));",
-                    null
-                )
-            }
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (vncClient.sendAndroidKeyEvent(event)) {
             return true
         }
         return super.dispatchKeyEvent(event)
     }
 
     override fun onDestroy() {
-        displayWebView?.destroy()
-        displayWebView = null
+        vncClient.close()
+        canvasView = null
         activityScope.cancel()
         super.onDestroy()
     }
@@ -173,7 +168,7 @@ class DesktopDisplayActivity : ComponentActivity() {
 
     private fun toggleSoftKeyboard() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
-        val target = displayWebView ?: window.decorView
+        val target = canvasView ?: window.decorView
         target.requestFocus()
         @Suppress("DEPRECATION")
         imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
@@ -214,14 +209,10 @@ class DesktopDisplayActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_DE_NAME = "extra_de_name"
-        const val EXTRA_DISPLAY_URL = "extra_display_url"
-        const val LOCAL_LOOPBACK_DISPLAY_URL =
-            "http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote&reconnect=1&reconnect_delay=1000&show_dot=true"
 
         fun launch(context: Context, deLabel: String) {
             val intent = Intent(context, DesktopDisplayActivity::class.java).apply {
                 putExtra(EXTRA_DE_NAME, deLabel)
-                putExtra(EXTRA_DISPLAY_URL, LOCAL_LOOPBACK_DISPLAY_URL)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -229,44 +220,25 @@ class DesktopDisplayActivity : ComponentActivity() {
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun PortableDesktopScreen(
+private fun NativePortableDesktopScreen(
     deName: String,
-    displayUrl: String,
-    onWebViewReady: (WebView) -> Unit,
+    vncClient: NativeVncClient,
+    onCanvasReady: (NativeDesktopCanvasView) -> Unit,
     onToggleSoftKeyboard: () -> Unit,
+    onRightClickAtPointer: () -> Unit,
     onLaunchVsCode: () -> Unit,
     onToggleRotation: () -> Unit,
+    onReconnect: () -> Unit,
     onMinimize: () -> Unit,
     onStopAndExit: () -> Unit
 ) {
-    var bridgeReady by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("Starting $deName desktop on local Android display...") }
+    val snapshot by vncClient.snapshot.collectAsState()
     var menuExpanded by remember { mutableStateOf(false) }
-    var reloadNonce by remember { mutableStateOf(0) }
 
-    // Wait cleanly until the local loopback display bridge (127.0.0.1:6080) is accepting connections
-    LaunchedEffect(reloadNonce) {
-        bridgeReady = false
-        for (attempt in 1..45) {
-            val open = withContext(Dispatchers.IO) {
-                try {
-                    Socket().use { s ->
-                        s.connect(InetSocketAddress("127.0.0.1", 6080), 400)
-                        true
-                    }
-                } catch (_: Exception) {
-                    false
-                }
-            }
-            if (open) {
-                bridgeReady = true
-                break
-            }
-            statusText = "Booting $deName portable display... (${attempt}s)\nSupports Bluetooth & USB OTG Wireless Keyboard + Mouse"
-            delay(1000L)
-        }
+    DisposableEffect(vncClient) {
+        vncClient.start()
+        onDispose { }
     }
 
     Box(
@@ -274,56 +246,24 @@ private fun PortableDesktopScreen(
             .fillMaxSize()
             .background(DroidDebColors.BgMain)
     ) {
-        if (bridgeReady) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        setBackgroundColor(Color.parseColor("#0B0A0C"))
-                        isFocusable = true
-                        isFocusableInTouchMode = true
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.builtInZoomControls = false
-                        settings.displayZoomControls = false
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                        webChromeClient = WebChromeClient()
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                // Hide noVNC sidebar chrome so the Linux desktop fills 100% of the phone screen
-                                view?.evaluateJavascript(
-                                    """
-                                    (function(){
-                                      var bar = document.getElementById('noVNC_control_bar_anchor');
-                                      if (bar) bar.style.display = 'none';
-                                      var status = document.getElementById('noVNC_status');
-                                      if (status) status.style.fontSize = '12px';
-                                      window.addEventListener('contextmenu', function(e){ e.preventDefault(); });
-                                    })();
-                                    """.trimIndent(),
-                                    null
-                                )
-                                view?.requestFocus()
-                            }
-                        }
-                        loadUrl(displayUrl)
-                        onWebViewReady(this)
-                    }
-                },
-                update = { wv ->
-                    if (reloadNonce > 0 && wv.tag != reloadNonce) {
-                        wv.tag = reloadNonce
-                        wv.loadUrl(displayUrl)
-                    }
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                NativeDesktopCanvasView(ctx, vncClient).also(onCanvasReady)
+            },
+            update = { view ->
+                // Trigger fast redraw on each incoming RFB framebuffer update
+                if (snapshot.frameVersion >= 0L) {
+                    view.invalidate()
                 }
-            )
-        } else {
+            }
+        )
+
+        if (snapshot.state != VncConnectionState.CONNECTED) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(DroidDebColors.BgMain.copy(alpha = 0.94f))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -331,7 +271,7 @@ private fun PortableDesktopScreen(
                 CircularProgressIndicator(
                     color = DroidDebColors.DebianCrimsonBright,
                     strokeWidth = 3.dp,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(38.dp)
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
@@ -341,39 +281,35 @@ private fun PortableDesktopScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = statusText,
+                    text = snapshot.statusText,
                     style = MaterialTheme.typography.bodySmall,
                     color = DroidDebColors.TextSecondary
                 )
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FloatingActionChip(
-                        icon = Icons.Outlined.Refresh,
-                        label = "Retry",
-                        onClick = { reloadNonce++ }
-                    )
-                    FloatingActionChip(
-                        icon = Icons.Outlined.Close,
-                        label = "Back to Dashboard",
-                        onClick = onMinimize
-                    )
+                    FloatingActionChip(Icons.Outlined.Refresh, "Reconnect", onReconnect)
+                    FloatingActionChip(Icons.Outlined.Close, "Dashboard", onMinimize)
                 }
             }
         }
 
-        // Compact floating Debian Crimson control pill at top-right (non-intrusive for portable desktop)
+        // Ultra-compact floating DroidDeb control pill at top-right
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 10.dp, end = 10.dp),
+                .padding(top = 8.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (menuExpanded) {
                 FloatingActionChip(Icons.Outlined.Keyboard, "KB", onToggleSoftKeyboard)
+                FloatingActionChip(Icons.Outlined.Mouse, "R-Click") {
+                    onRightClickAtPointer()
+                    menuExpanded = false
+                }
                 FloatingActionChip(Icons.Outlined.Code, "VS Code", onLaunchVsCode)
                 FloatingActionChip(Icons.Outlined.ScreenRotation, "Rotate", onToggleRotation)
-                FloatingActionChip(Icons.Outlined.Refresh, "Reload") { reloadNonce++ }
+                FloatingActionChip(Icons.Outlined.Refresh, "Sync", onReconnect)
                 FloatingActionChip(Icons.Outlined.Stop, "Stop", onStopAndExit)
                 FloatingActionChip(Icons.Outlined.Close, "Dashboard", onMinimize)
             }
@@ -404,6 +340,206 @@ private fun PortableDesktopScreen(
                 } else {
                     DroidDebBrandLogo(size = 24.dp)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Hardware-accelerated native View rendering the Linux desktop Bitmap at 60 FPS with
+ * direct touch, wireless Bluetooth/USB OTG mouse (hover, left/middle/right click, scroll wheel),
+ * and soft/hardware keyboard support.
+ */
+private class NativeDesktopCanvasView(
+    context: Context,
+    private val vncClient: NativeVncClient
+) : View(context) {
+
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val bgPaint = Paint().apply { color = 0xFF0B0A0C.toInt() }
+    private val cursorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+    private val cursorStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFD70A53.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+    }
+
+    private val srcRect = Rect()
+    private val dstRect = RectF()
+
+    private var lastFbX: Int = 640
+    private var lastFbY: Int = 360
+    private var lastViewX: Float = -1f
+    private var lastViewY: Float = -1f
+    private var showPointerDot: Boolean = false
+    private var activeButtonMask: Int = 0
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        keepScreenOn = true
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        vncClient.withBitmap { bmp ->
+            val bw = bmp.width.coerceAtLeast(1)
+            val bh = bmp.height.coerceAtLeast(1)
+            computeFitRect(bw, bh)
+            srcRect.set(0, 0, bw, bh)
+            canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+        }
+        if (showPointerDot && lastViewX >= 0f && lastViewY >= 0f) {
+            canvas.drawCircle(lastViewX, lastViewY, 5.5f, cursorFillPaint)
+            canvas.drawCircle(lastViewX, lastViewY, 5.5f, cursorStrokePaint)
+        }
+    }
+
+    private fun computeFitRect(bw: Int, bh: Int) {
+        val vw = width.toFloat().coerceAtLeast(1f)
+        val vh = height.toFloat().coerceAtLeast(1f)
+        val scale = minOf(vw / bw.toFloat(), vh / bh.toFloat())
+        val dw = bw * scale
+        val dh = bh * scale
+        val left = (vw - dw) / 2f
+        val top = (vh - dh) / 2f
+        dstRect.set(left, top, left + dw, top + dh)
+    }
+
+    private fun mapToFb(vx: Float, vy: Float): Pair<Int, Int> {
+        val snap = vncClient.snapshot.value
+        val bw = snap.fbWidth.coerceAtLeast(1)
+        val bh = snap.fbHeight.coerceAtLeast(1)
+        if (dstRect.width() <= 0f || dstRect.height() <= 0f) {
+            computeFitRect(bw, bh)
+        }
+        val relX = ((vx - dstRect.left) / dstRect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val relY = ((vy - dstRect.top) / dstRect.height().coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val fx = (relX * (bw - 1)).toInt()
+        val fy = (relY * (bh - 1)).toInt()
+        lastFbX = fx
+        lastFbY = fy
+        lastViewX = vx
+        lastViewY = vy
+        showPointerDot = true
+        return fx to fy
+    }
+
+    fun triggerRightClickAtLastPointer() {
+        vncClient.sendPointerEvent(lastFbX, lastFbY, 4)
+        vncClient.sendPointerEvent(lastFbX, lastFbY, 0)
+    }
+
+    private fun buttonStateToMask(buttonState: Int): Int {
+        var mask = 0
+        if ((buttonState and MotionEvent.BUTTON_PRIMARY) != 0) mask = mask or 1
+        if ((buttonState and MotionEvent.BUTTON_TERTIARY) != 0) mask = mask or 2
+        if ((buttonState and MotionEvent.BUTTON_SECONDARY) != 0) mask = mask or 4
+        return mask
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        requestFocus()
+        val isMouse = (event.source and InputDevice.SOURCE_MOUSE) != 0 ||
+            event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+        val (fx, fy) = mapToFb(event.x, event.y)
+
+        if (isMouse) {
+            val mask = buttonStateToMask(event.buttonState)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_MOVE -> {
+                    activeButtonMask = if (mask == 0 && event.actionMasked == MotionEvent.ACTION_DOWN) 1 else mask
+                    vncClient.sendPointerEvent(fx, fy, activeButtonMask)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_CANCEL -> {
+                    activeButtonMask = mask
+                    vncClient.sendPointerEvent(fx, fy, activeButtonMask)
+                }
+            }
+        } else {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (event.pointerCount == 2) {
+                        // Two-finger tap -> Right Click!
+                        vncClient.sendPointerEvent(fx, fy, 4)
+                        vncClient.sendPointerEvent(fx, fy, 0)
+                    }
+                }
+                MotionEvent.ACTION_DOWN -> {
+                    activeButtonMask = 1
+                    vncClient.sendPointerEvent(fx, fy, 1)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount == 1) {
+                        vncClient.sendPointerEvent(fx, fy, activeButtonMask)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    activeButtonMask = 0
+                    vncClient.sendPointerEvent(fx, fy, 0)
+                }
+            }
+        }
+        invalidate()
+        return true
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val (fx, fy) = mapToFb(event.x, event.y)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_MOVE -> {
+                vncClient.sendPointerEvent(fx, fy, buttonStateToMask(event.buttonState))
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                if (vScroll != 0f) {
+                    vncClient.sendScroll(fx, fy, scrollUp = vScroll > 0f)
+                }
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                activeButtonMask = buttonStateToMask(event.buttonState)
+                vncClient.sendPointerEvent(fx, fy, activeButtonMask)
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                activeButtonMask = buttonStateToMask(event.buttonState)
+                vncClient.sendPointerEvent(fx, fy, activeButtonMask)
+                return true
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
+        return object : BaseInputConnection(this, false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (!text.isNullOrEmpty()) {
+                    for (ch in text) {
+                        val sym = when (ch) {
+                            '\n' -> 0xFF0D
+                            '\t' -> 0xFF09
+                            else -> if (ch.code >= 0xA0) (0x01000000 or ch.code) else ch.code
+                        }
+                        vncClient.sendKeySym(sym, true)
+                        vncClient.sendKeySym(sym, false)
+                    }
+                }
+                return true
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                repeat(beforeLength.coerceAtLeast(1)) {
+                    vncClient.sendKeySym(0xFF08, true)
+                    vncClient.sendKeySym(0xFF08, false)
+                }
+                return true
             }
         }
     }
