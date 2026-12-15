@@ -5,12 +5,14 @@
 
 package com.droiddeb.app.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +30,7 @@ import com.droiddeb.app.ui.components.SelectableChip
 import com.droiddeb.app.ui.theme.DroidDebColors
 
 private enum class SystemTab(val label: String) {
+    LOCAL_AI("Local AI"),
     SERVER("Server"),
     NETWORK("Network"),
     WEB("Web"),
@@ -53,27 +56,36 @@ fun SystemHubScreen(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "SSH server, Tailscale, USB OTG, Bluetooth, PC Web Console & diagnostics",
+                text = "Local AI, SSH server, Tailscale, USB OTG, Bluetooth, PC Web Console & diagnostics",
                 style = MaterialTheme.typography.bodySmall,
                 color = DroidDebColors.TextMuted
             )
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SystemTab.entries.forEach { tab ->
                 SelectableChip(
                     label = tab.label,
                     selected = activeTab == tab,
-                    onClick = { activeTab = tab },
-                    modifier = Modifier.weight(1f)
+                    onClick = { activeTab = tab }
                 )
             }
         }
 
         when (activeTab) {
+            SystemTab.LOCAL_AI -> LocalAiScreen(
+                state = state,
+                onStartModel = { viewModel.startLocalAi(it) },
+                onStopAi = { viewModel.stopLocalAi() },
+                onSendPrompt = { viewModel.sendLocalAiPrompt(it) },
+                onClearChat = { viewModel.clearAiChat() },
+                onCleanStorage = { viewModel.cleanContainerStorage() }
+            )
             SystemTab.SERVER -> MobileServerScreen(
                 state = state,
                 onStartServer = { viewModel.startMobileServer() },

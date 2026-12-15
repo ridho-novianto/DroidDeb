@@ -121,8 +121,16 @@ fun DesktopCodingScreen(
             )
             KeyValueRow(
                 key = "Input",
-                value = "Touch + Bluetooth / USB OTG Keyboard & Mouse"
+                value = "Laptop Touchscreen (Tap, 2x Tap, Long-Press R-Click, Pinch Zoom) + Wireless KB/Mouse"
             )
+            if (!state.desktopProgressText.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = state.desktopProgressText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DroidDebColors.StatusWarning
+                )
+            }
             if (!state.lastDesktopError.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(

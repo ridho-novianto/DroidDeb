@@ -12,10 +12,12 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.droiddeb.app.DroidDebApp
+import com.droiddeb.app.core.AiChatMessage
 import com.droiddeb.app.core.CopyrightInfo
 import com.droiddeb.app.core.DesktopEnvironment
 import com.droiddeb.app.core.DroidDebUiState
 import com.droiddeb.app.core.ExecutionMode
+import com.droiddeb.app.core.LocalAiCatalog
 import com.droiddeb.app.core.NavSection
 import com.droiddeb.app.core.ResolvedBackend
 import com.droiddeb.app.core.ServiceHealth
@@ -165,6 +167,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             cachedCustomDaemons = engine.listCustomDaemons(backend)
             val sshPid = DroidDebForegroundService.sshdPid.value ?: snapshot.sshdPid
             val guiPid = snapshot.desktopGuiPid
+            val aiPid = engine.queryLocalAiPid(backend)
             val x11Ready = engine.detectX11SocketDirectory() != null
             val net = metrics.collectNetworkInfo(
                 currentSettings.effectiveSshPort(backend),
@@ -202,6 +205,8 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                     sshdRunning = sshPid != null,
                     desktopGuiPid = guiPid,
                     desktopGuiRunning = guiPid != null,
+                    localAiPid = aiPid,
+                    localAiRunning = aiPid != null,
                     x11SocketDetected = x11Ready,
                     diagnostics = diagnostics,
                     integrityReport = integrity,
@@ -426,9 +431,16 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         openOnPhoneScreen: Boolean = true
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, lastDesktopError = null) }
+            _uiState.update { it.copy(isBusy = true, lastDesktopError = null, desktopProgressText = "Preparing ${de.label}...") }
             val state = _uiState.value
-            val (res, pid) = engine.startDesktopGui(state.resolvedBackend, state.settings, de)
+            val (res, pid) = engine.startDesktopGui(
+                backend = state.resolvedBackend,
+                settings = state.settings,
+                de = de,
+                onStage = { stage ->
+                    _uiState.update { it.copy(desktopProgressText = stage) }
+                }
+            )
             val running = pid != null
             val errMsg = when {
                 !res.isSuccess -> res.stderr.ifBlank { "Failed to start ${de.label}" }
@@ -442,6 +454,7 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                 it.copy(
                     desktopGuiRunning = running,
                     desktopGuiPid = pid,
+                    desktopProgressText = null,
                     lastDesktopError = errMsg,
                     isBusy = false
                 )
@@ -456,6 +469,102 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                     DesktopDisplayActivity.launch(appContext, de.cliValue.uppercase())
                 }
             }
+        }
+    }
+
+    fun startLocalAi(modelId: String) {
+        if (_uiState.value.isBusy) return
+        val model = LocalAiCatalog.findById(modelId) ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    localAiModelId = model.id,
+                    localAiError = null,
+                    localAiBusyText = "Starting ${model.name}..."
+                )
+            }
+            val state = _uiState.value
+            val (res, pid) = engine.startLocalAiModel(
+                backend = state.resolvedBackend,
+                settings = state.settings,
+                model = model,
+                onStage = { stage ->
+                    _uiState.update { it.copy(localAiBusyText = stage) }
+                }
+            )
+            val running = pid != null
+            val err = if (!running) res.stderr.ifBlank { "Local AI failed to start" } else null
+            _uiState.update {
+                it.copy(
+                    localAiRunning = running,
+                    localAiPid = pid,
+                    localAiBusyText = null,
+                    localAiError = err,
+                    isBusy = false
+                )
+            }
+            rebuildDerivedLists()
+        }
+    }
+
+    fun stopLocalAi() {
+        viewModelScope.launch {
+            val state = _uiState.value
+            engine.stopLocalAiServer(state.resolvedBackend)
+            _uiState.update {
+                it.copy(localAiRunning = false, localAiPid = null, localAiBusyText = null)
+            }
+            rebuildDerivedLists()
+        }
+    }
+
+    fun sendLocalAiPrompt(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty() || _uiState.value.aiChatLoading) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    aiChatMessages = (it.aiChatMessages + AiChatMessage(isUser = true, text = clean)).takeLast(40),
+                    aiChatLoading = true,
+                    localAiError = null
+                )
+            }
+            val reply = engine.sendLocalAiChat(clean)
+            reply.fold(
+                onSuccess = { text ->
+                    _uiState.update {
+                        it.copy(
+                            aiChatMessages = (it.aiChatMessages + AiChatMessage(isUser = false, text = text)).takeLast(40),
+                            aiChatLoading = false
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            aiChatLoading = false,
+                            localAiError = "Chat error: ${err.message}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun clearAiChat() {
+        _uiState.update { it.copy(aiChatMessages = emptyList()) }
+    }
+
+    fun cleanContainerStorage() {
+        if (_uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val state = _uiState.value
+            logStore.info("Storage", "Cleaning APT cache & temporary files inside Debian...")
+            engine.cleanContainerStorage(state.resolvedBackend, state.settings)
+            _uiState.update { it.copy(isBusy = false) }
+            refreshAll()
         }
     }
 
@@ -749,6 +858,19 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                     description = "Encrypted remote access from any network",
                     health = if (state.hardware.tailscaleConnected) ServiceHealth.RUNNING else ServiceHealth.STOPPED,
                     detail = state.hardware.tailscaleIp ?: if (state.hardware.tailscaleInstalled) "App Ready" else "Not Installed"
+                ),
+                ServiceItem(
+                    id = "local_ai",
+                    name = "Local AI (llama.cpp)",
+                    description = "Offline LLM server & OpenAI API on :${LocalAiCatalog.AI_SERVER_PORT}",
+                    port = LocalAiCatalog.AI_SERVER_PORT,
+                    pid = state.localAiPid,
+                    health = if (state.localAiRunning) ServiceHealth.RUNNING else ServiceHealth.STOPPED,
+                    detail = if (state.localAiRunning) {
+                        "${LocalAiCatalog.findById(state.localAiModelId)?.name ?: state.localAiModelId} · :${LocalAiCatalog.AI_SERVER_PORT}"
+                    } else {
+                        state.localAiBusyText ?: "Port :${LocalAiCatalog.AI_SERVER_PORT}"
+                    }
                 )
             )
 
@@ -787,6 +909,17 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
         val daemonsJson = cachedCustomDaemons.joinToString(",") { d ->
             """{"name":"${EmbeddedWebControlServer.jsonEscape(d.name)}","command":"${EmbeddedWebControlServer.jsonEscape(d.command)}","pid":${d.pid ?: "null"},"running":${d.running}}"""
         }
+        val freeStoGb = (s.telemetry.storageTotalGb - s.telemetry.storageUsedGb).coerceAtLeast(0f)
+        val evaluatedAi = LocalAiCatalog.evaluateForDevice(s.telemetry.memoryTotalMb, freeStoGb, s.telemetry.primaryAbi)
+        val aiModelsJson = evaluatedAi.joinToString(",") { ev ->
+            """{"id":"${ev.model.id}","name":"${EmbeddedWebControlServer.jsonEscape(ev.model.name)}","params":"${EmbeddedWebControlServer.jsonEscape(ev.model.params)}","category":"${EmbeddedWebControlServer.jsonEscape(ev.model.category)}","sizeMb":${ev.model.sizeMb},"minRamMb":${ev.model.minRamMb},"tier":"${ev.tier.name}","tierLabel":"${ev.tier.label}","reason":"${EmbeddedWebControlServer.jsonEscape(ev.reason)}","summary":"${EmbeddedWebControlServer.jsonEscape(ev.model.summary)}"}"""
+        }
+        val aiHwSummary = LocalAiCatalog.hardwareSummary(
+            s.telemetry.memoryTotalMb,
+            freeStoGb,
+            s.telemetry.primaryAbi,
+            Runtime.getRuntime().availableProcessors()
+        )
         return """
             {
               "product": "${EmbeddedWebControlServer.jsonEscape(CopyrightInfo.PRODUCT_NAME)}",
@@ -829,7 +962,16 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
               "desktopGuiRunning": ${s.desktopGuiRunning},
               "desktopEnvironment": "${s.settings.desktopEnvironment.cliValue}",
               "desktopUseTermuxX11": ${s.settings.desktopUseTermuxX11},
+              "desktopProgressText": ${s.desktopProgressText?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"},
               "lastDesktopError": ${s.lastDesktopError?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"},
+              "localAiRunning": ${s.localAiRunning},
+              "localAiPid": ${s.localAiPid ?: "null"},
+              "localAiModelId": "${EmbeddedWebControlServer.jsonEscape(s.localAiModelId)}",
+              "localAiPort": ${LocalAiCatalog.AI_SERVER_PORT},
+              "localAiBusyText": ${s.localAiBusyText?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"},
+              "localAiError": ${s.localAiError?.let { "\"${EmbeddedWebControlServer.jsonEscape(it)}\"" } ?: "null"},
+              "localAiHwSummary": "${EmbeddedWebControlServer.jsonEscape(aiHwSummary)}",
+              "aiModels": [$aiModelsJson],
               "x11SocketDetected": ${s.x11SocketDetected},
               "statusBanner": "${EmbeddedWebControlServer.jsonEscape(s.statusBannerMessage)}",
               "rootfs": {
@@ -975,6 +1117,14 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             repairSshServer()
             true to "Started SSH & rootfs permission repair."
         }
+        "ai_stop" -> {
+            stopLocalAi()
+            true to "Local AI server stopped."
+        }
+        "clean_storage" -> {
+            cleanContainerStorage()
+            true to "Cleaning Debian APT cache & temp files..."
+        }
         "doctor_run" -> {
             refreshAll(runDoctor = true)
             true to "Doctor diagnostics refreshed."
@@ -1005,6 +1155,16 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
                 cachedCustomDaemons = engine.listCustomDaemons(s.resolvedBackend)
                 true to "Stopped custom daemon '$name'."
             }
+            action.startsWith("ai_start:") -> {
+                val modelId = action.removePrefix("ai_start:").trim()
+                val m = LocalAiCatalog.findById(modelId)
+                if (m == null) {
+                    false to "Unknown Local AI model: $modelId"
+                } else {
+                    startLocalAi(modelId)
+                    true to "Starting Local AI (${m.name})..."
+                }
+            }
             action.startsWith("tailscale_container_up:") -> {
                 val key = action.removePrefix("tailscale_container_up:").trim()
                 val s = _uiState.value
@@ -1014,6 +1174,14 @@ class DroidDebViewModel(application: Application) : AndroidViewModel(application
             }
             else -> false to "Unknown action: $action"
         }
+    }
+
+    override suspend fun handleAiChat(prompt: String): Pair<Boolean, String> {
+        if (prompt.isBlank()) return false to "Prompt cannot be empty."
+        return engine.sendLocalAiChat(prompt.trim()).fold(
+            onSuccess = { reply -> true to reply },
+            onFailure = { err -> false to (err.message ?: "Local AI request failed") }
+        )
     }
 
     override suspend fun handleExec(target: String, command: String): String {

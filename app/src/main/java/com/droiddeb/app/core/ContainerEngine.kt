@@ -36,6 +36,22 @@ class ContainerEngine(
 
     private val autoHealedRootfses: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
     private val nonRootProcesses = java.util.concurrent.ConcurrentHashMap<String, Process>()
+    private val cachedProotProfiles = java.util.concurrent.ConcurrentHashMap<String, ProotProfile>()
+
+    @Volatile
+    var lastProotDiagnostic: String? = null
+        private set
+
+    private data class ProotProfile(
+        val name: String,
+        val killOnExit: Boolean,
+        val bindDevShm: Boolean,
+        val bindSys: Boolean,
+        val bindFakeProc: Boolean,
+        val bindSdcard: Boolean,
+        val noSeccomp: Boolean,
+        val useLoader: Boolean
+    )
 
     data class ContainerRuntimeSnapshot(
         val rootfsStatus: RootfsCompatStatus,
@@ -370,65 +386,139 @@ class ContainerEngine(
             return Result.success(cmd)
         } else {
             val proot = detectProotPath()
-                ?: return Result.failure(IllegalStateException("PRoot binary not found. Switch to Root mode or reinstall DroidDeb APK."))
-            val containerHome = if (user == "root") "/root" else "/home/$user"
-
-            // Ensure critical Non-Root mount points & home directory exist before invoking PRoot
-            val rootfsDir = File(rootfs)
-            val rootfsTmp = File(rootfsDir, "tmp").apply { mkdirs() }
-            runCatching { Os.chmod(rootfsTmp.absolutePath, 0b111_111_111) }
-            File(rootfsDir, "dev/shm").mkdirs()
-            File(rootfsDir, "run").mkdirs()
-            File(rootfsDir, "opt/droiddeb").mkdirs()
-            File(rootfsDir, "mnt/sdcard").mkdirs()
-            File(rootfsDir, containerHome.removePrefix("/")).mkdirs()
-
-            val cmd = mutableListOf(
-                proot,
-                "--link2symlink",
-                "--kill-on-exit",
-                "-0",
-                "-r", rootfs,
-                "-b", "/dev",
-                "-b", "${rootfsTmp.absolutePath}:/dev/shm",
-                "-b", "/proc",
-                "-b", "/sys",
-                "-w", containerHome
+                ?: return Result.failure(IllegalStateException("PRoot binary not found. Reinstall DroidDeb APK or switch to Root mode."))
+            val profile = resolveWorkingProotProfile(proot, rootfs)
+                ?: return Result.failure(
+                    IllegalStateException(
+                        "PRoot could not start on this device: ${lastProotDiagnostic ?: "check rootfs installation"}"
+                    )
+                )
+            return Result.success(
+                assembleProotCommand(
+                    proot = proot,
+                    rootfs = rootfs,
+                    profile = profile,
+                    user = user,
+                    displayVal = displayVal,
+                    pulseServer = settings.pulseServer,
+                    x11Dir = x11Dir,
+                    innerCommand = innerCommand
+                )
             )
-            // Bind safe fallback /proc files on Android 10+ Non-Root where SELinux blocks /proc/stat & /proc/loadavg
+        }
+    }
+
+    private fun assembleProotCommand(
+        proot: String,
+        rootfs: String,
+        profile: ProotProfile,
+        user: String,
+        displayVal: String?,
+        pulseServer: String,
+        x11Dir: String?,
+        innerCommand: String
+    ): List<String> {
+        val containerHome = if (user == "root") "/root" else "/home/$user"
+        val rootfsDir = File(rootfs)
+        val rootfsTmp = File(rootfsDir, "tmp").apply { mkdirs() }
+        runCatching { Os.chmod(rootfsTmp.absolutePath, 0b111_111_111) }
+        File(rootfsDir, "dev/shm").mkdirs()
+        File(rootfsDir, "run").mkdirs()
+        File(rootfsDir, "opt/droiddeb").mkdirs()
+        File(rootfsDir, "mnt/sdcard").mkdirs()
+        File(rootfsDir, containerHome.removePrefix("/")).mkdirs()
+
+        val cmd = mutableListOf(proot, "--link2symlink")
+        if (profile.killOnExit) cmd.add("--kill-on-exit")
+        cmd.addAll(listOf("-0", "-r", rootfs, "-b", "/dev"))
+        if (profile.bindDevShm) cmd.addAll(listOf("-b", "${rootfsTmp.absolutePath}:/dev/shm"))
+        cmd.addAll(listOf("-b", "/proc"))
+        if (profile.bindSys && File("/sys").canRead()) cmd.addAll(listOf("-b", "/sys"))
+        if (profile.bindFakeProc) {
             for ((fakePath, targetProc) in prepareProotFakeProcBinds()) {
                 cmd.addAll(listOf("-b", "$fakePath:$targetProc"))
             }
-            if (x11Dir != null) cmd.addAll(listOf("-b", "$x11Dir:/tmp/.X11-unix"))
-            if (scriptsDir.isDirectory) cmd.addAll(listOf("-b", "${scriptsDir.absolutePath}:/opt/droiddeb"))
-            if (File("/sdcard").isDirectory) cmd.addAll(listOf("-b", "/sdcard:/mnt/sdcard"))
+        }
+        if (x11Dir != null) cmd.addAll(listOf("-b", "$x11Dir:/tmp/.X11-unix"))
+        if (scriptsDir.isDirectory) cmd.addAll(listOf("-b", "${scriptsDir.absolutePath}:/opt/droiddeb"))
+        if (profile.bindSdcard && File("/sdcard").let { it.isDirectory && it.canRead() }) {
+            cmd.addAll(listOf("-b", "/sdcard:/mnt/sdcard"))
+        }
+        cmd.addAll(listOf("-w", containerHome))
 
+        cmd.addAll(
+            listOf(
+                "/usr/bin/env", "-i",
+                "HOME=$containerHome",
+                "USER=$user",
+                "LOGNAME=$user",
+                "TMPDIR=/tmp",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "TERM=xterm-256color",
+                "LANG=C.UTF-8",
+                "DROIDDEB_BACKEND=nonroot",
+                "MOZ_FAKE_NO_SANDBOX=1"
+            )
+        )
+        if (!displayVal.isNullOrBlank()) {
             cmd.addAll(
                 listOf(
-                    "/usr/bin/env", "-i",
-                    "HOME=$containerHome",
-                    "USER=$user",
-                    "LOGNAME=$user",
-                    "TMPDIR=/tmp",
-                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                    "TERM=xterm-256color",
-                    "LANG=C.UTF-8",
-                    "DROIDDEB_BACKEND=nonroot",
-                    "MOZ_FAKE_NO_SANDBOX=1"
+                    "DISPLAY=$displayVal",
+                    "PULSE_SERVER=$pulseServer",
+                    "XDG_RUNTIME_DIR=/tmp/runtime-$user"
                 )
             )
-            if (!displayVal.isNullOrBlank()) {
-                cmd.addAll(
-                    listOf(
-                        "DISPLAY=$displayVal",
-                        "PULSE_SERVER=${settings.pulseServer}",
-                        "XDG_RUNTIME_DIR=/tmp/runtime-$user"
-                    )
-                )
-            }
-            cmd.addAll(listOf("/bin/sh", "-c", innerCommand))
-            return Result.success(cmd)
         }
+        cmd.addAll(listOf("/bin/sh", "-c", innerCommand))
+        return cmd
+    }
+
+    private suspend fun resolveWorkingProotProfile(proot: String, rootfs: String): ProotProfile? {
+        cachedProotProfiles[rootfs]?.let { return it }
+        if (!File(rootfs, "bin/sh").exists() && !File(rootfs, "usr/bin/sh").exists()) {
+            lastProotDiagnostic = "Debian rootfs missing at $rootfs (tap 1-Click Install Debian first)"
+            return null
+        }
+
+        val candidates = listOf(
+            ProotProfile("full-noseccomp", killOnExit = true, bindDevShm = true, bindSys = true, bindFakeProc = true, bindSdcard = true, noSeccomp = true, useLoader = true),
+            ProotProfile("full-seccomp", killOnExit = true, bindDevShm = true, bindSys = true, bindFakeProc = true, bindSdcard = false, noSeccomp = false, useLoader = true),
+            ProotProfile("safe-noseccomp", killOnExit = false, bindDevShm = false, bindSys = false, bindFakeProc = true, bindSdcard = false, noSeccomp = true, useLoader = true),
+            ProotProfile("safe-seccomp", killOnExit = false, bindDevShm = false, bindSys = false, bindFakeProc = false, bindSdcard = false, noSeccomp = false, useLoader = true),
+            ProotProfile("minimal-noloader", killOnExit = false, bindDevShm = false, bindSys = false, bindFakeProc = false, bindSdcard = false, noSeccomp = true, useLoader = false)
+        )
+
+        var lastErr = "no profile succeeded"
+        for (p in candidates) {
+            val testCmd = assembleProotCommand(
+                proot = proot,
+                rootfs = rootfs,
+                profile = p,
+                user = "root",
+                displayVal = null,
+                pulseServer = "127.0.0.1:4713",
+                x11Dir = null,
+                innerCommand = "echo PROOT_OK"
+            )
+            val res = commandRunner.run(
+                command = testCmd,
+                env = buildNonRootHostEnv(p),
+                asRoot = false,
+                timeoutSeconds = 12L
+            )
+            if (res.isSuccess && res.stdout.contains("PROOT_OK")) {
+                cachedProotProfiles[rootfs] = p
+                lastProotDiagnostic = "PRoot OK (${p.name})"
+                logStore.info("PRoot", "Non-Root PRoot verified on ${Build.HARDWARE}/${Build.SUPPORTED_ABIS.firstOrNull()}: profile=${p.name}")
+                return p
+            }
+            val snippet = (res.stderr.ifBlank { res.stdout }).lines().filter { it.isNotBlank() }.takeLast(2).joinToString(" | ")
+            lastErr = "[${p.name} rc=${res.exitCode}] $snippet"
+            logStore.warn("PRoot", "Profile ${p.name} failed: $lastErr")
+        }
+        lastProotDiagnostic = lastErr
+        logStore.error("PRoot", "All Non-Root PRoot profiles failed: $lastErr")
+        return null
     }
 
     private fun prepareProotFakeProcBinds(): List<Pair<String, String>> {
@@ -474,18 +564,23 @@ class ContainerEngine(
     private fun stateDirFor(backend: ResolvedBackend): String =
         if (backend == ResolvedBackend.ROOT) "/data/local/droiddeb/run" else stateDirNonRoot.absolutePath
 
-    private fun buildNonRootHostEnv(): Map<String, String> {
+    private fun buildNonRootHostEnv(profile: ProotProfile? = null): Map<String, String> {
+        val activeProfile = profile ?: cachedProotProfiles.values.firstOrNull()
         val libDir = context.applicationInfo.nativeLibraryDir
         val tmpDir = context.cacheDir.apply { mkdirs() }.absolutePath
         return buildMap {
             put("TMPDIR", tmpDir)
             put("PROOT_TMP_DIR", tmpDir)
-            put("PROOT_NO_SECCOMP", "1")
+            if (activeProfile == null || activeProfile.noSeccomp) {
+                put("PROOT_NO_SECCOMP", "1")
+            }
             put("LD_LIBRARY_PATH", libDir)
-            val loader = File(libDir, "libproot_loader.so")
-            if (loader.exists()) put("PROOT_LOADER", loader.absolutePath)
-            val loader32 = File(libDir, "libproot_loader32.so")
-            if (loader32.exists()) put("PROOT_LOADER_32", loader32.absolutePath)
+            if (activeProfile == null || activeProfile.useLoader) {
+                val loader = File(libDir, "libproot_loader.so")
+                if (loader.exists()) put("PROOT_LOADER", loader.absolutePath)
+                val loader32 = File(libDir, "libproot_loader32.so")
+                if (loader32.exists()) put("PROOT_LOADER_32", loader32.absolutePath)
+            }
         }
     }
 
@@ -552,7 +647,7 @@ class ContainerEngine(
         if (backend == ResolvedBackend.NON_ROOT) {
             val proc = nonRootProcesses[key]
             if (proc != null) {
-                if (proc.isAlive) return extractProcessPid(proc) ?: 1
+                if (CommandRunner.isProcessAlive(proc)) return extractProcessPid(proc) ?: 1
                 nonRootProcesses.remove(key)
             }
         }
@@ -570,7 +665,7 @@ class ContainerEngine(
             nonRootProcesses.remove(key)?.let { proc ->
                 runCatching { proc.destroy() }
                 runCatching {
-                    if (proc.isAlive) proc.destroyForcibly()
+                    if (CommandRunner.isProcessAlive(proc)) CommandRunner.destroyForciblyCompat(proc)
                 }
             }
         }
@@ -643,6 +738,14 @@ class ContainerEngine(
     suspend fun provisionVsCode(backend: ResolvedBackend, settings: AppSettings): CommandResult =
         runProvisioner(backend, settings, "vscode", timeoutSeconds = 2400L, logTag = "VSCode")
 
+    /** Builds universal portable llama-server (llama.cpp) inside Debian for offline Local AI. */
+    suspend fun provisionLocalAiEngine(backend: ResolvedBackend, settings: AppSettings): CommandResult =
+        runProvisioner(backend, settings, "ai", timeoutSeconds = 3600L, logTag = "LocalAI")
+
+    /** Reclaims APT cache and temp files inside Debian (helpful on 8 GB storage phones). */
+    suspend fun cleanContainerStorage(backend: ResolvedBackend, settings: AppSettings): CommandResult =
+        runProvisioner(backend, settings, "clean", noInstall = true, timeoutSeconds = 60L, logTag = "Storage")
+
     /** Makes the Termux:X11 socket reachable by the container user (root mode only). */
     suspend fun prepareX11HostAccess(backend: ResolvedBackend, x11Dir: String) {
         if (backend != ResolvedBackend.ROOT) return
@@ -655,10 +758,16 @@ class ContainerEngine(
     }
 
     private suspend fun readLogTail(backend: ResolvedBackend, path: String, lines: Int = 15): String {
+        if (backend == ResolvedBackend.NON_ROOT) {
+            return runCatching {
+                val f = File(path)
+                if (f.isFile) f.readLines().takeLast(lines).joinToString("\n").trim() else ""
+            }.getOrDefault("")
+        }
         val esc = CommandRunner.shellEscape(path)
         val res = commandRunner.run(
             command = listOf("sh", "-c", "[ -f $esc ] && tail -n $lines $esc || true"),
-            asRoot = backend == ResolvedBackend.ROOT,
+            asRoot = true,
             timeoutSeconds = 5L
         )
         return res.stdout.trim()
@@ -746,7 +855,8 @@ class ContainerEngine(
     suspend fun startDesktopGui(
         backend: ResolvedBackend,
         settings: AppSettings,
-        de: DesktopEnvironment = settings.desktopEnvironment
+        de: DesktopEnvironment = settings.desktopEnvironment,
+        onStage: (String) -> Unit = {}
     ): Pair<CommandResult, Int?> {
         val useTermuxX11 = settings.desktopUseTermuxX11
         val x11Dir = if (useTermuxX11) detectX11SocketDirectoryLive(backend) else null
@@ -761,7 +871,7 @@ class ContainerEngine(
             logStore.info("DesktopGUI", "Using live Termux:X11 socket at $x11Dir")
         }
 
-        // Verify core desktop WM + panel + Xtigervnc + gui launcher are installed; auto-install if missing
+        onStage("Checking ${backend.cliValue} runtime & ${de.label} packages...")
         val wmPanelExpr = if (de == DesktopEnvironment.LXQT) {
             "command -v startlxqt >/dev/null 2>&1 && command -v openbox >/dev/null 2>&1 && command -v lxqt-panel >/dev/null 2>&1"
         } else {
@@ -772,11 +882,16 @@ class ContainerEngine(
         } else {
             "$wmPanelExpr && command -v Xtigervnc >/dev/null 2>&1 && [ -x /usr/local/bin/droiddeb-start-gui ]"
         }
-        val checkArgs = buildContainerExecArgs(backend, settings, "root", null, verifyExpr, bindX11Socket = false).getOrNull()
-        val isInstalled = checkArgs != null &&
-            runContainerCommand(backend, checkArgs, timeoutSeconds = 10L).isSuccess
+        val checkArgsRes = buildContainerExecArgs(backend, settings, "root", null, verifyExpr, bindX11Socket = false)
+        if (checkArgsRes.isFailure) {
+            val err = checkArgsRes.exceptionOrNull()?.message ?: "Container runtime unavailable"
+            logStore.error("DesktopGUI", err)
+            return CommandResult(1, "", err) to null
+        }
+        val isInstalled = runContainerCommand(backend, checkArgsRes.getOrThrow(), timeoutSeconds = 15L).isSuccess
 
         if (!isInstalled) {
+            onStage("Installing ${de.label} + Xtigervnc inside Debian (first time takes 2–5 min)...")
             logStore.info("DesktopGUI", "${de.label} components missing — running automatic first-time installation...")
             val prov = provisionDesktopEnvironment(backend, settings.copy(desktopEnvironment = de))
             if (!prov.isSuccess) {
@@ -784,7 +899,7 @@ class ContainerEngine(
                 return CommandResult(prov.exitCode, prov.stdout, "Desktop auto-install failed: $tail") to null
             }
         } else {
-            // Refresh helper + machine-id + user configs + permissions quickly (no apt)
+            onStage("Syncing X11 configs & helper script...")
             runProvisioner(backend, settings.copy(desktopEnvironment = de), "desktop", noInstall = true, timeoutSeconds = 90L)
         }
         autoHealedRootfses.add(settings.effectiveRootfsPath(backend, settings.debianSuite))
@@ -817,6 +932,7 @@ class ContainerEngine(
             return CommandResult(1, "", err.message ?: "Error") to null
         }
 
+        onStage("Starting Xtigervnc & ${de.label} (${backend.cliValue})...")
         logStore.info("DesktopGUI", "Launching ${de.label} ($guiMode · ${backend.cliValue})...")
         val guiKey = "gui-${de.cliValue}"
         val (res, _) = launchDetachedProcess(
@@ -1126,6 +1242,137 @@ class ContainerEngine(
         }
     }
 
+    suspend fun startLocalAiModel(
+        backend: ResolvedBackend,
+        settings: AppSettings,
+        model: LocalAiModel,
+        onStage: (String) -> Unit = {}
+    ): Pair<CommandResult, Int?> {
+        onStage("Checking llama-server binary...")
+        val checkArgs = buildContainerExecArgs(backend, settings, "root", null, "[ -x /usr/local/bin/llama-server ]")
+            .getOrElse { return CommandResult(1, "", it.message ?: "Container runtime unavailable") to null }
+        val hasEngine = runContainerCommand(backend, checkArgs, timeoutSeconds = 12L).isSuccess
+        if (!hasEngine) {
+            onStage("Building llama.cpp locally (first time takes ~3–6 min)...")
+            val prov = provisionLocalAiEngine(backend, settings)
+            if (!prov.isSuccess) {
+                val tail = prov.stderr.ifBlank { prov.stdout }.lines().filter { it.isNotBlank() }.takeLast(5).joinToString(" | ")
+                return CommandResult(prov.exitCode, prov.stdout, "Local AI engine build failed: $tail") to null
+            }
+        }
+
+        val modelPath = "/var/lib/droiddeb-ai/${model.filename}"
+        val checkModelArgs = buildContainerExecArgs(backend, settings, "root", null, "[ -s ${CommandRunner.shellEscape(modelPath)} ]")
+            .getOrElse { return CommandResult(1, "", it.message ?: "Error") to null }
+        val hasModel = runContainerCommand(backend, checkModelArgs, timeoutSeconds = 10L).isSuccess
+        if (!hasModel) {
+            onStage("Downloading ${model.name} (~${model.sizeMb} MB)...")
+            logStore.info("LocalAI", "Downloading ${model.name} (${model.sizeMb} MB)...")
+            val dlCmd = "mkdir -p /var/lib/droiddeb-ai && curl -fL -C - ${CommandRunner.shellEscape(model.downloadUrl)} -o ${CommandRunner.shellEscape(modelPath)}"
+            val dlArgs = buildContainerExecArgs(backend, settings, "root", null, dlCmd)
+                .getOrElse { return CommandResult(1, "", it.message ?: "Error") to null }
+            val dlRes = runContainerCommand(backend, dlArgs, timeoutSeconds = 1800L, logTag = "LocalAI")
+            if (!dlRes.isSuccess) {
+                val tail = dlRes.stderr.ifBlank { dlRes.stdout }.lines().filter { it.isNotBlank() }.takeLast(4).joinToString(" | ")
+                return CommandResult(dlRes.exitCode, dlRes.stdout, "Model download failed: $tail") to null
+            }
+        }
+
+        stopLocalAiServer(backend)
+        onStage("Starting llama-server on :${LocalAiCatalog.AI_SERVER_PORT} (${model.name})...")
+
+        val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 6)
+        val ctxSize = if (model.sizeMb <= 500) 2048 else 2048
+        val stateDir = stateDirFor(backend)
+        val pidFile = "$stateDir/local-ai.pid"
+        val logFile = "$stateDir/local-ai.log"
+        val inner = "exec /usr/local/bin/llama-server " +
+            "-m ${CommandRunner.shellEscape(modelPath)} " +
+            "--host 0.0.0.0 --port ${LocalAiCatalog.AI_SERVER_PORT} " +
+            "--ctx-size $ctxSize --threads $threads --no-mmap"
+        val args = buildContainerExecArgs(backend, settings, "root", null, inner)
+            .getOrElse { return CommandResult(1, "", it.message ?: "Error") to null }
+
+        val (res, _) = launchDetachedProcess(
+            key = "local-ai",
+            backend = backend,
+            args = args,
+            stateDir = stateDir,
+            pidFile = pidFile,
+            logFile = logFile,
+            logTag = "LocalAI"
+        )
+
+        var ready = false
+        for (attempt in 0 until 45) {
+            if (isLocalPortOpen(LocalAiCatalog.AI_SERVER_PORT)) {
+                ready = true
+                break
+            }
+            if (attempt >= 3 && queryLocalAiPid(backend) == null) break
+            kotlinx.coroutines.delay(1000L)
+        }
+        val pid = queryLocalAiPid(backend)
+        if (pid == null || !ready) {
+            val tail = readLogTail(backend, logFile, 12)
+            logStore.error("LocalAI", "llama-server failed to start — $tail")
+            return CommandResult(1, "", "Local AI failed: $tail".trim()) to null
+        }
+        logStore.info("LocalAI", "${model.name} running on :${LocalAiCatalog.AI_SERVER_PORT} (PID $pid)")
+        return res to pid
+    }
+
+    suspend fun stopLocalAiServer(backend: ResolvedBackend): CommandResult {
+        val pidFile = "${stateDirFor(backend)}/local-ai.pid"
+        return stopManagedProcess("local-ai", backend, pidFile)
+    }
+
+    suspend fun queryLocalAiPid(backend: ResolvedBackend): Int? {
+        val pidFile = "${stateDirFor(backend)}/local-ai.pid"
+        return queryManagedPid("local-ai", backend, pidFile)
+    }
+
+    suspend fun sendLocalAiChat(prompt: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val url = java.net.URL("http://127.0.0.1:${LocalAiCatalog.AI_SERVER_PORT}/v1/chat/completions")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 120_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            val payload = """
+                {
+                  "model": "local",
+                  "temperature": 0.6,
+                  "max_tokens": 512,
+                  "messages": [
+                    {"role": "system", "content": "You are a concise, helpful local offline AI assistant running inside DroidDeb on Android."},
+                    {"role": "user", "content": "${com.droiddeb.app.web.EmbeddedWebControlServer.jsonEscape(prompt)}"}
+                  ]
+                }
+            """.trimIndent()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return@withContext Result.failure(IllegalStateException("HTTP $code: $body"))
+            }
+            val obj = org.json.JSONObject(body)
+            val reply = obj.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content", "")
+                .orEmpty()
+                .trim()
+            Result.success(reply.ifBlank { "(empty response)" })
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun startTailscaleInContainer(
         backend: ResolvedBackend,
         settings: AppSettings,
@@ -1172,7 +1419,7 @@ class ContainerEngine(
                 id = "abi",
                 title = "Target Architecture (Universal Multi-ABI)",
                 value = "${telemetry.primaryAbi} → Debian ${telemetry.debianArch}",
-                detail = "Supports Android 8.0+ (API 26+) across arm64-v8a, armeabi-v7a, x86_64, and x86.",
+                detail = "Supports Android 7.0+ (API 24+) across arm64-v8a, armeabi-v7a, x86_64, and x86 (Unisoc, MediaTek, Snapdragon, Exynos).",
                 severity = if (telemetry.isSupportedAbi) DiagnosticSeverity.PASS else DiagnosticSeverity.WARN
             ),
             DiagnosticCheck(
@@ -1192,8 +1439,8 @@ class ContainerEngine(
             DiagnosticCheck(
                 id = "proot",
                 title = "PRoot User-Space Binary",
-                value = prootPath ?: "Not Found",
-                detail = if (prootPath != null) "Non-root container execution available." else "Install Termux proot for non-root mode.",
+                value = lastProotDiagnostic ?: prootPath ?: "Not Found",
+                detail = if (prootPath != null) "Bundled Non-Root PRoot (${prootPath})." else "Reinstall DroidDeb APK for bundled PRoot.",
                 severity = if (prootPath != null) DiagnosticSeverity.PASS else DiagnosticSeverity.WARN
             ),
             DiagnosticCheck(

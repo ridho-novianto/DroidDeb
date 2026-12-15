@@ -582,6 +582,44 @@ EOF
     chmod 0755 /usr/local/bin/droiddeb-start-gui
 }
 
+apt_cleanup() {
+    # Crucial for 8 GB storage Android phones: reclaim APT cache & package lists immediately
+    apt-get clean >/dev/null 2>&1 || true
+    rm -rf /var/lib/apt/lists/* /tmp/*.deb 2>/dev/null || true
+}
+
+ensure_ai() {
+    ensure_base
+    if [[ ! -x /usr/local/bin/llama-server ]]; then
+        log "Installing build tools for universal llama.cpp (ARM64/ARMv7/x86_64/x86)..."
+        apt_install git cmake build-essential pkg-config libcurl4-openssl-dev curl ca-certificates \
+            || apt_install git cmake build-essential curl ca-certificates
+        local build_dir="/tmp/droiddeb-llama-build"
+        rm -rf "$build_dir"
+        log "Cloning llama.cpp (shallow)..."
+        git clone --depth 1 https://github.com/ggml-org/llama.cpp.git "$build_dir"
+        log "Compiling portable CPU llama-server (-DGGML_NATIVE=OFF for Unisoc/MediaTek/Snapdragon/Exynos)..."
+        cmake -S "$build_dir" -B "$build_dir/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_NATIVE=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_CURL=OFF
+        local jobs
+        jobs="$(nproc 2>/dev/null || echo 2)"
+        [[ "$jobs" -gt 4 ]] && jobs=4
+        cmake --build "$build_dir/build" --target llama-server -j"$jobs"
+        install -m 0755 "$build_dir/build/bin/llama-server" /usr/local/bin/llama-server
+        rm -rf "$build_dir"
+    fi
+    install -d -m 0755 /var/lib/droiddeb-ai
+    apt_cleanup
+    repair_base_permissions
+    log "Local AI llama-server ready (/usr/local/bin/llama-server)"
+}
+
 ensure_desktop() {
     ensure_base
 
@@ -610,6 +648,7 @@ ensure_desktop() {
     ensure_machine_id
     write_gui_helper
     write_desktop_user_configs
+    apt_cleanup
     repair_base_permissions
     ensure_user
 
@@ -631,16 +670,18 @@ print_status() {
     printf '  xfce4         : %s\n' "$(have startxfce4 && echo OK || echo MISSING)"
     printf '  lxqt          : %s\n' "$(have startlxqt && echo OK || echo MISSING)"
     printf '  xtigervnc     : %s\n' "$(have Xtigervnc && echo OK || echo MISSING)"
-    printf '  websockify    : %s\n' "$(have websockify && echo OK || echo MISSING)"
+    printf '  llama-server  : %s\n' "$([[ -x /usr/local/bin/llama-server ]] && echo OK || echo MISSING)"
 }
 
 RC=0
 case "$ACTION" in
-    base)    ensure_base ;;
-    ssh)     ensure_ssh || RC=$? ;;
-    coding)  ensure_coding || RC=$? ;;
-    vscode)  ensure_vscode || RC=$? ;;
+    base)    ensure_base; apt_cleanup ;;
+    ssh)     ensure_ssh || RC=$?; apt_cleanup ;;
+    coding)  ensure_coding || RC=$?; apt_cleanup ;;
+    vscode)  ensure_vscode || RC=$?; apt_cleanup ;;
     desktop) ensure_desktop || RC=$? ;;
+    ai)      ensure_ai || RC=$? ;;
+    clean)   apt_cleanup; log "Cleaned APT cache & temp files" ;;
     all)     ensure_base; ensure_ssh || RC=$?; ensure_coding || RC=$?; ensure_desktop || RC=$? ;;
     status)  print_status ;;
     *)       die "unknown action '$ACTION'" ;;

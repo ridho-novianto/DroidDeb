@@ -39,6 +39,7 @@ interface WebControlDelegate {
     suspend fun handleListFiles(path: String): String
     suspend fun handleReadFile(path: String): String
     suspend fun handleWriteFile(path: String, content: String): Pair<Boolean, String>
+    suspend fun handleAiChat(prompt: String): Pair<Boolean, String>
 }
 
 class EmbeddedWebControlServer(
@@ -205,6 +206,11 @@ class EmbeddedWebControlServer(
                     method == "POST" && path == "/api/settings" -> {
                         val (ok, msg) = delegate.handleUpdateSettings(body)
                         writeResponse(out, if (ok) 200 else 400, "application/json", """{"ok":$ok,"message":"${jsonEscape(msg)}"}""")
+                    }
+                    method == "POST" && path == "/api/ai/chat" -> {
+                        val prompt = runCatching { JSONObject(body).optString("prompt", "") }.getOrDefault("")
+                        val (ok, reply) = delegate.handleAiChat(prompt)
+                        writeResponse(out, if (ok) 200 else 400, "application/json", """{"ok":$ok,"reply":"${jsonEscape(reply)}"}""")
                     }
                     method == "POST" && path == "/api/action" -> {
                         val action = runCatching { JSONObject(body).optString("action", "") }.getOrElse { extractJsonField(body, "action") }
@@ -422,6 +428,7 @@ class EmbeddedWebControlServer(
     <button class="nav-btn active" data-tab="overview" onclick="switchTab('overview', this)">Overview</button>
     <button class="nav-btn" data-tab="terminal" onclick="switchTab('terminal', this)">Terminal</button>
     <button class="nav-btn" data-tab="services" onclick="switchTab('services', this)">Services</button>
+    <button class="nav-btn" data-tab="ai" onclick="switchTab('ai', this)">Local AI</button>
     <button class="nav-btn" data-tab="debian" onclick="switchTab('debian', this); loadFiles(currentDir);">Debian &amp; Files</button>
     <button class="nav-btn" data-tab="network" onclick="switchTab('network', this)">Network &amp; USB</button>
     <button class="nav-btn" data-tab="settings" onclick="switchTab('settings', this)">Settings &amp; Logs</button>
@@ -438,6 +445,7 @@ class EmbeddedWebControlServer(
       <button class="btn sec" onclick="switchTab('overview')">Overview</button>
       <button class="btn sec" onclick="switchTab('terminal')">Terminal</button>
       <button class="btn sec" onclick="switchTab('services')">Services</button>
+      <button class="btn sec" onclick="switchTab('ai')">Local AI</button>
       <button class="btn sec" onclick="switchTab('debian'); loadFiles(currentDir);">Debian &amp; Files</button>
       <button class="btn sec" onclick="switchTab('network')">Network</button>
       <button class="btn sec" onclick="switchTab('settings')">Settings</button>
@@ -587,6 +595,38 @@ class EmbeddedWebControlServer(
       </div>
     </section>
 
+    <!-- 3B. LOCAL AI -->
+    <section id="tab-ai" class="tab-view">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Local AI (Offline LLM)</h1>
+          <div id="aiHwSummary" class="page-sub">Evaluating phone RAM, storage &amp; CPU...</div>
+        </div>
+        <div class="row-actions">
+          <span id="aiStatusTag" class="tag">STOPPED</span>
+          <button class="btn sec" onclick="sendAction('ai_stop')">Stop AI</button>
+          <button class="btn sec" onclick="sendAction('clean_storage')">Clean Cache (8GB)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-actions" style="justify-content:space-between;margin-bottom:10px;">
+          <div style="font-size:13px;font-weight:500;">Offline Chat &amp; OpenAI-Compatible API <span id="aiEndpointChip" class="chip" style="margin-left:8px;"></span></div>
+          <button class="btn ghost" onclick="document.getElementById('aiChatLog').textContent=''">Clear Chat</button>
+        </div>
+        <div id="aiBusyNote" style="display:none;font-size:12px;color:var(--warn);margin-bottom:8px;"></div>
+        <div id="aiErrNote" style="display:none;font-size:12px;color:var(--err);margin-bottom:8px;"></div>
+        <pre id="aiChatLog" class="term" style="height:240px;">Start any Recommended/Fits model below to chat 100% locally on your Android CPU (works across Unisoc, MediaTek, Snapdragon, Exynos).&#10;</pre>
+        <div class="row-actions" style="margin-top:10px;">
+          <input id="aiPrompt" class="wide" style="flex:1;" placeholder="Ask your local offline AI..." onkeydown="if(event.key==='Enter')sendAiPrompt()" />
+          <button id="aiSendBtn" class="btn" onclick="sendAiPrompt()">Send</button>
+        </div>
+      </div>
+
+      <div class="sec-head"><span class="sec-title">Compatible GGUF Models for This Device</span></div>
+      <div id="aiModelsTable" class="table-card"></div>
+    </section>
+
     <!-- 4. DEBIAN & FILES -->
     <section id="tab-debian" class="tab-view">
       <div class="page-head">
@@ -608,6 +648,7 @@ class EmbeddedWebControlServer(
           <button class="btn sec" onclick="sendAction('suite_bookworm')">Use Debian 12</button>
           <button class="btn sec" onclick="sendAction('suite_trixie')">Use Debian 13</button>
           <button class="btn sec" onclick="sendAction('apply_compat')">Repair Compat</button>
+          <button class="btn sec" onclick="sendAction('clean_storage')">Clean APT Cache (8GB)</button>
         </div>
         <div class="row-actions">
           <span style="font-size:12px;color:var(--muted);margin-right:4px;">Backend:</span>
@@ -984,6 +1025,33 @@ function renderStatus(st) {
     '<div class="table-row"><div class="row-meta"><span class="dot ' + cls + '"></span><div><div class="row-title">' + escHtml(name) + '</div><div class="row-sub">' + escHtml(desc) + '</div></div></div><span class="tag ' + cls + '">' + badge + '</span></div>'
   ).join('');
 
+  // Local AI tab
+  document.getElementById('aiHwSummary').textContent = st.localAiHwSummary || '';
+  const aiTag = document.getElementById('aiStatusTag');
+  aiTag.className = 'tag ' + (st.localAiRunning ? 'ok' : '');
+  aiTag.textContent = st.localAiRunning ? ('RUNNING · ' + (st.localAiModelId || 'local')) : 'STOPPED';
+  const aiApiUrl = 'http://' + st.localIp + ':' + (st.localAiPort || 8081) + '/v1';
+  const epChip = document.getElementById('aiEndpointChip');
+  epChip.textContent = aiApiUrl;
+  epChip.onclick = () => copyText(aiApiUrl);
+
+  const aiBusy = document.getElementById('aiBusyNote');
+  if (st.localAiBusyText) { aiBusy.style.display = 'block'; aiBusy.textContent = st.localAiBusyText; } else { aiBusy.style.display = 'none'; }
+  const aiErr = document.getElementById('aiErrNote');
+  if (st.localAiError) { aiErr.style.display = 'block'; aiErr.textContent = st.localAiError; } else { aiErr.style.display = 'none'; }
+
+  document.getElementById('aiModelsTable').innerHTML = (st.aiModels || []).map(m => {
+    const cls = m.tier === 'RECOMMENDED' ? 'ok' : (m.tier === 'SUPPORTED' ? 'warn' : 'err');
+    const active = st.localAiRunning && st.localAiModelId === m.id;
+    const btn = active
+      ? '<button class="btn sec" onclick="sendAction(\'ai_stop\')">Stop</button>'
+      : '<button class="btn' + (m.tier === 'TOO_HEAVY' ? ' sec' : '') + '" onclick="sendAction(\'ai_start:' + escHtml(m.id) + '\')">Run</button>';
+    return '<div class="table-row"><div class="row-meta"><span class="dot ' + cls + '"></span><div>' +
+      '<div class="row-title">' + escHtml(m.name) + ' <span style="color:var(--muted);font-weight:400;font-size:12px;">' + escHtml(m.params) + ' · ~' + m.sizeMb + ' MB · ' + escHtml(m.category) + '</span></div>' +
+      '<div class="row-sub">' + escHtml(m.reason) + ' — ' + escHtml(m.summary) + '</div></div></div>' +
+      '<div class="row-actions"><span class="tag ' + cls + '">' + escHtml(m.tierLabel) + '</span>' + btn + '</div></div>';
+  }).join('');
+
   if (!settingsPopulated) {
     settingsPopulated = true;
     document.getElementById('setMode').value = st.mode || 'auto';
@@ -998,6 +1066,27 @@ function renderStatus(st) {
     document.getElementById('setTermuxX11').value = String(!!st.desktopUseTermuxX11);
     document.getElementById('setPulse').value = st.pulseServer || '127.0.0.1:4713';
   }
+}
+
+async function sendAiPrompt() {
+  const input = document.getElementById('aiPrompt');
+  const log = document.getElementById('aiChatLog');
+  const btn = document.getElementById('aiSendBtn');
+  const prompt = input.value.trim();
+  if (!prompt) return;
+  input.value = '';
+  log.textContent += '\nYou: ' + prompt + '\n';
+  log.scrollTop = log.scrollHeight;
+  btn.disabled = true;
+  try {
+    const r = await api('/api/ai/chat', { method: 'POST', body: JSON.stringify({ prompt }) });
+    log.textContent += 'AI: ' + (r.reply || '(empty)') + '\n';
+  } catch (e) {
+    log.textContent += '[error] ' + e.message + '\n';
+  }
+  btn.disabled = false;
+  log.scrollTop = log.scrollHeight;
+  input.focus();
 }
 
 function termKeyDown(e) {

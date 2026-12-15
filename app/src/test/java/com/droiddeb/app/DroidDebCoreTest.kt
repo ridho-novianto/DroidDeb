@@ -5,12 +5,14 @@
 
 package com.droiddeb.app
 
+import com.droiddeb.app.core.AiFitTier
 import com.droiddeb.app.core.AppSettings
 import com.droiddeb.app.core.CommandRunner
 import com.droiddeb.app.core.CopyrightInfo
 import com.droiddeb.app.core.ExecutionMode
 import com.droiddeb.app.core.HardwareConnectivityMonitor
 import com.droiddeb.app.core.IntegrityChecker
+import com.droiddeb.app.core.LocalAiCatalog
 import com.droiddeb.app.core.NavSection
 import com.droiddeb.app.core.ResolvedBackend
 import com.droiddeb.app.core.RootfsInstaller
@@ -115,6 +117,18 @@ class DroidDebCoreTest {
         }
         assertEquals(24, hist.cpu.size)
         assertEquals(30f, hist.cpu.last(), 0.01f)
+    }
+
+    @Test
+    fun localAiRecommenderAdaptsToLowRamAnd8GbStorageDevices() {
+        val lowEnd = LocalAiCatalog.evaluateForDevice(memoryTotalMb = 2048L, freeStorageGb = 1.2f, primaryAbi = "arm64-v8a")
+        val smol = lowEnd.first { it.model.id == "smollm2-360m" }
+        val big = lowEnd.first { it.model.id == "llama-3.2-3b" }
+        assertEquals(AiFitTier.RECOMMENDED, smol.tier)
+        assertEquals(AiFitTier.TOO_HEAVY, big.tier)
+
+        val highEnd = LocalAiCatalog.evaluateForDevice(memoryTotalMb = 8192L, freeStorageGb = 25f, primaryAbi = "arm64-v8a")
+        assertEquals(AiFitTier.RECOMMENDED, highEnd.first { it.model.id == "qwen2.5-coder-3b" }.tier)
     }
 
     @Test

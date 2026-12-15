@@ -5,6 +5,7 @@
 
 package com.droiddeb.app.core
 
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -75,9 +76,9 @@ class CommandRunner(private val logStore: LogStore) {
             outThread.start()
             errThread.start()
 
-            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            val finished = waitForCompat(process, timeoutSeconds)
             if (!finished) {
-                process.destroyForcibly()
+                destroyForciblyCompat(process)
                 outThread.join(500)
                 errThread.join(500)
                 return@withContext CommandResult(
@@ -103,6 +104,44 @@ class CommandRunner(private val logStore: LogStore) {
     }
 
     companion object {
+        fun isProcessAlive(process: Process): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                process.isAlive
+            } else {
+                try {
+                    process.exitValue()
+                    false
+                } catch (_: IllegalThreadStateException) {
+                    true
+                }
+            }
+        }
+
+        fun destroyForciblyCompat(process: Process) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                process.destroyForcibly()
+            } else {
+                process.destroy()
+            }
+        }
+
+        fun waitForCompat(process: Process, timeoutSeconds: Long): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                return process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            }
+            val deadline = System.currentTimeMillis() + timeoutSeconds * 1000L
+            while (System.currentTimeMillis() < deadline) {
+                if (!isProcessAlive(process)) return true
+                try {
+                    Thread.sleep(60L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return !isProcessAlive(process)
+                }
+            }
+            return !isProcessAlive(process)
+        }
+
         fun shellEscape(arg: String): String {
             if (arg.isEmpty()) return "''"
             if (arg.all { it.isLetterOrDigit() || it in "-_./:=@+," }) return arg

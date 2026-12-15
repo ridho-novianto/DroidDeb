@@ -13,7 +13,10 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -42,18 +45,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,13 +87,21 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
- * Native Fullscreen Portable Linux Desktop Display rendered directly inside DroidDeb on the phone
- * screen via pure Kotlin RFB/VNC over local loopback (127.0.0.1:5901).
+ * Native Fullscreen Portable Linux Desktop Display rendered directly inside DroidDeb via pure
+ * Kotlin RFB/VNC over local loopback (127.0.0.1:5901).
  *
- * Works identically on Android 8.0–15 (Root & Non-Root PRoot), requires ZERO browser, ZERO WebView,
- * and ZERO Python websockify — with full Bluetooth & USB OTG wireless mouse + keyboard support.
+ * Touchscreen behaves like a native laptop touchscreen / RDP / Spacedesk:
+ * - Single tap = Left Click at exact finger point
+ * - Double tap = Double Click
+ * - Long press (450ms) or 2-finger tap = Right Click (with haptic + visual ring)
+ * - 1-finger drag = Drag windows / select text
+ * - 2-finger drag = Smooth Scroll Wheel
+ * - 2-finger pinch = Zoom 1.0x–3.0x + Pan
+ * - Optional Trackpad Mode toggle + full Bluetooth & USB OTG Wireless Mouse & Keyboard support.
  */
 class DesktopDisplayActivity : ComponentActivity() {
 
@@ -106,7 +118,6 @@ class DesktopDisplayActivity : ComponentActivity() {
 
         vncClient = NativeVncClient(host = "127.0.0.1", port = 5901)
 
-        // Intercept Back / Escape so wireless mouse right-click or Esc stays inside Linux desktop
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 vncClient.sendKeySym(0xFF1B, true)
@@ -124,6 +135,7 @@ class DesktopDisplayActivity : ComponentActivity() {
                     onCanvasReady = { view -> canvasView = view },
                     onToggleSoftKeyboard = { toggleSoftKeyboard() },
                     onRightClickAtPointer = { canvasView?.triggerRightClickAtLastPointer() },
+                    onResetZoom = { canvasView?.resetZoom() },
                     onLaunchVsCode = { launchVsCodeOnDesktop() },
                     onToggleRotation = { toggleOrientation() },
                     onReconnect = { vncClient.reconnect() },
@@ -227,6 +239,7 @@ private fun NativePortableDesktopScreen(
     onCanvasReady: (NativeDesktopCanvasView) -> Unit,
     onToggleSoftKeyboard: () -> Unit,
     onRightClickAtPointer: () -> Unit,
+    onResetZoom: () -> Unit,
     onLaunchVsCode: () -> Unit,
     onToggleRotation: () -> Unit,
     onReconnect: () -> Unit,
@@ -235,6 +248,8 @@ private fun NativePortableDesktopScreen(
 ) {
     val snapshot by vncClient.snapshot.collectAsState()
     var menuExpanded by remember { mutableStateOf(false) }
+    var trackpadMode by remember { mutableStateOf(false) }
+    var canvasRef by remember { mutableStateOf<NativeDesktopCanvasView?>(null) }
 
     DisposableEffect(vncClient) {
         vncClient.start()
@@ -249,10 +264,13 @@ private fun NativePortableDesktopScreen(
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                NativeDesktopCanvasView(ctx, vncClient).also(onCanvasReady)
+                NativeDesktopCanvasView(ctx, vncClient).also {
+                    canvasRef = it
+                    onCanvasReady(it)
+                }
             },
             update = { view ->
-                // Trigger fast redraw on each incoming RFB framebuffer update
+                view.trackpadMode = trackpadMode
                 if (snapshot.frameVersion >= 0L) {
                     view.invalidate()
                 }
@@ -302,6 +320,17 @@ private fun NativePortableDesktopScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (menuExpanded) {
+                FloatingActionChip(
+                    icon = if (trackpadMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
+                    label = if (trackpadMode) "Trackpad" else "Touchscreen"
+                ) {
+                    trackpadMode = !trackpadMode
+                    canvasRef?.trackpadMode = trackpadMode
+                }
+                FloatingActionChip(Icons.Outlined.FitScreen, "1:1 Fit") {
+                    onResetZoom()
+                    menuExpanded = false
+                }
                 FloatingActionChip(Icons.Outlined.Keyboard, "KB", onToggleSoftKeyboard)
                 FloatingActionChip(Icons.Outlined.Mouse, "R-Click") {
                     onRightClickAtPointer()
@@ -346,15 +375,18 @@ private fun NativePortableDesktopScreen(
 }
 
 /**
- * Hardware-accelerated native View rendering the Linux desktop Bitmap at 60 FPS with
- * direct touch, wireless Bluetooth/USB OTG mouse (hover, left/middle/right click, scroll wheel),
- * and soft/hardware keyboard support.
+ * Hardware-accelerated native View rendering the Linux desktop Bitmap with laptop-touchscreen &
+ * RDP/Spacedesk-grade touch gestures, pinch-to-zoom, pan, long-press right-click, 2-finger scroll,
+ * optional Trackpad mode, and full Bluetooth / USB OTG wireless mouse & keyboard support.
  */
 private class NativeDesktopCanvasView(
     context: Context,
     private val vncClient: NativeVncClient
 ) : View(context) {
 
+    var trackpadMode: Boolean = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bgPaint = Paint().apply { color = 0xFF0B0A0C.toInt() }
     private val cursorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
@@ -363,16 +395,67 @@ private class NativeDesktopCanvasView(
         style = Paint.Style.STROKE
         strokeWidth = 2.5f
     }
+    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x88D70A53.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
 
     private val srcRect = Rect()
     private val dstRect = RectF()
 
-    private var lastFbX: Int = 640
-    private var lastFbY: Int = 360
-    private var lastViewX: Float = -1f
-    private var lastViewY: Float = -1f
+    // Zoom & pan state (1.0x = exact fit, up to 3.0x for tapping small menus on phone screen)
+    private var zoomScale: Float = 1f
+    private var panX: Float = 0f
+    private var panY: Float = 0f
+
+    // Logical pointer position in framebuffer coordinates
+    private var fbCursorX: Float = 640f
+    private var fbCursorY: Float = 360f
     private var showPointerDot: Boolean = false
     private var activeButtonMask: Int = 0
+
+    // Touch gesture tracking (RDP / Spacedesk / Laptop Touchscreen)
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var downTimeMs: Long = 0L
+    private var prevTouchX: Float = 0f
+    private var prevTouchY: Float = 0f
+    private var isDraggingOneFinger: Boolean = false
+    private var longPressTriggered: Boolean = false
+    private var multiTouchUsed: Boolean = false
+
+    // 2-finger gesture tracking (pinch zoom, pan, scroll, 2-finger tap right-click)
+    private var prevTwoFingerDist: Float = 0f
+    private var prevTwoFingerMidX: Float = 0f
+    private var prevTwoFingerMidY: Float = 0f
+    private var twoFingerScrollAccum: Float = 0f
+    private var twoFingerMovedTotal: Float = 0f
+    private var twoFingerStartTimeMs: Long = 0L
+
+    // Double-tap tracking
+    private var lastTapTimeMs: Long = 0L
+    private var lastTapFbX: Int = -1
+    private var lastTapFbY: Int = -1
+
+    // Visual ripple on right-click
+    private var rippleX: Float = -1f
+    private var rippleY: Float = -1f
+    private var rippleUntilMs: Long = 0L
+
+    private val touchSlopPx = 14f * resources.displayMetrics.density
+
+    private val longPressRunnable = Runnable {
+        if (!isDraggingOneFinger && !multiTouchUsed) {
+            longPressTriggered = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            val fx = fbCursorX.toInt()
+            val fy = fbCursorY.toInt()
+            vncClient.sendPointerEvent(fx, fy, 4) // Right button down
+            vncClient.sendPointerEvent(fx, fy, 0) // Right button up
+            showRippleAtFb(fx, fy)
+        }
+    }
 
     init {
         isFocusable = true
@@ -380,54 +463,86 @@ private class NativeDesktopCanvasView(
         keepScreenOn = true
     }
 
+    fun resetZoom() {
+        zoomScale = 1f
+        panX = 0f
+        panY = 0f
+        invalidate()
+    }
+
+    private fun showRippleAtFb(fx: Int, fy: Int) {
+        val (vx, vy) = fbToView(fx.toFloat(), fy.toFloat())
+        rippleX = vx
+        rippleY = vy
+        rippleUntilMs = System.currentTimeMillis() + 320L
+        invalidate()
+        mainHandler.postDelayed({ invalidate() }, 340L)
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
         vncClient.withBitmap { bmp ->
             val bw = bmp.width.coerceAtLeast(1)
             val bh = bmp.height.coerceAtLeast(1)
-            computeFitRect(bw, bh)
+            computeDstRect(bw, bh)
             srcRect.set(0, 0, bw, bh)
             canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
         }
-        if (showPointerDot && lastViewX >= 0f && lastViewY >= 0f) {
-            canvas.drawCircle(lastViewX, lastViewY, 5.5f, cursorFillPaint)
-            canvas.drawCircle(lastViewX, lastViewY, 5.5f, cursorStrokePaint)
+        if (showPointerDot) {
+            val (vx, vy) = fbToView(fbCursorX, fbCursorY)
+            canvas.drawCircle(vx, vy, 5.5f, cursorFillPaint)
+            canvas.drawCircle(vx, vy, 5.5f, cursorStrokePaint)
+        }
+        if (System.currentTimeMillis() < rippleUntilMs && rippleX >= 0f && rippleY >= 0f) {
+            canvas.drawCircle(rippleX, rippleY, 24f, ripplePaint)
         }
     }
 
-    private fun computeFitRect(bw: Int, bh: Int) {
+    private fun computeDstRect(bw: Int, bh: Int) {
         val vw = width.toFloat().coerceAtLeast(1f)
         val vh = height.toFloat().coerceAtLeast(1f)
-        val scale = minOf(vw / bw.toFloat(), vh / bh.toFloat())
-        val dw = bw * scale
-        val dh = bh * scale
-        val left = (vw - dw) / 2f
-        val top = (vh - dh) / 2f
+        val baseScale = minOf(vw / bw.toFloat(), vh / bh.toFloat())
+        val effectiveScale = baseScale * zoomScale
+        val dw = bw * effectiveScale
+        val dh = bh * effectiveScale
+
+        val maxPanX = ((dw - vw) / 2f).coerceAtLeast(0f)
+        val maxPanY = ((dh - vh) / 2f).coerceAtLeast(0f)
+        panX = panX.coerceIn(-maxPanX, maxPanX)
+        panY = panY.coerceIn(-maxPanY, maxPanY)
+
+        val left = (vw - dw) / 2f + panX
+        val top = (vh - dh) / 2f + panY
         dstRect.set(left, top, left + dw, top + dh)
     }
 
-    private fun mapToFb(vx: Float, vy: Float): Pair<Int, Int> {
+    private fun viewToFb(vx: Float, vy: Float): Pair<Int, Int> {
         val snap = vncClient.snapshot.value
         val bw = snap.fbWidth.coerceAtLeast(1)
         val bh = snap.fbHeight.coerceAtLeast(1)
         if (dstRect.width() <= 0f || dstRect.height() <= 0f) {
-            computeFitRect(bw, bh)
+            computeDstRect(bw, bh)
         }
         val relX = ((vx - dstRect.left) / dstRect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
         val relY = ((vy - dstRect.top) / dstRect.height().coerceAtLeast(1f)).coerceIn(0f, 1f)
-        val fx = (relX * (bw - 1)).toInt()
-        val fy = (relY * (bh - 1)).toInt()
-        lastFbX = fx
-        lastFbY = fy
-        lastViewX = vx
-        lastViewY = vy
-        showPointerDot = true
-        return fx to fy
+        return (relX * (bw - 1)).toInt() to (relY * (bh - 1)).toInt()
+    }
+
+    private fun fbToView(fx: Float, fy: Float): Pair<Float, Float> {
+        val snap = vncClient.snapshot.value
+        val bw = (snap.fbWidth - 1).coerceAtLeast(1).toFloat()
+        val bh = (snap.fbHeight - 1).coerceAtLeast(1).toFloat()
+        val vx = dstRect.left + (fx / bw) * dstRect.width()
+        val vy = dstRect.top + (fy / bh) * dstRect.height()
+        return vx to vy
     }
 
     fun triggerRightClickAtLastPointer() {
-        vncClient.sendPointerEvent(lastFbX, lastFbY, 4)
-        vncClient.sendPointerEvent(lastFbX, lastFbY, 0)
+        val fx = fbCursorX.toInt()
+        val fy = fbCursorY.toInt()
+        vncClient.sendPointerEvent(fx, fy, 4)
+        vncClient.sendPointerEvent(fx, fy, 0)
+        showRippleAtFb(fx, fy)
     }
 
     private fun buttonStateToMask(buttonState: Int): Int {
@@ -442,42 +557,200 @@ private class NativeDesktopCanvasView(
         requestFocus()
         val isMouse = (event.source and InputDevice.SOURCE_MOUSE) != 0 ||
             event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
-        val (fx, fy) = mapToFb(event.x, event.y)
 
         if (isMouse) {
-            val mask = buttonStateToMask(event.buttonState)
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_MOVE -> {
-                    activeButtonMask = if (mask == 0 && event.actionMasked == MotionEvent.ACTION_DOWN) 1 else mask
-                    vncClient.sendPointerEvent(fx, fy, activeButtonMask)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_CANCEL -> {
-                    activeButtonMask = mask
-                    vncClient.sendPointerEvent(fx, fy, activeButtonMask)
-                }
-            }
-        } else {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (event.pointerCount == 2) {
-                        // Two-finger tap -> Right Click!
-                        vncClient.sendPointerEvent(fx, fy, 4)
-                        vncClient.sendPointerEvent(fx, fy, 0)
-                    }
-                }
-                MotionEvent.ACTION_DOWN -> {
-                    activeButtonMask = 1
-                    vncClient.sendPointerEvent(fx, fy, 1)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (event.pointerCount == 1) {
-                        vncClient.sendPointerEvent(fx, fy, activeButtonMask)
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    activeButtonMask = 0
+            return handleHardwareMouseTouch(event)
+        }
+
+        val snap = vncClient.snapshot.value
+        val maxFbX = (snap.fbWidth - 1).coerceAtLeast(1).toFloat()
+        val maxFbY = (snap.fbHeight - 1).coerceAtLeast(1).toFloat()
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                downX = event.x
+                downY = event.y
+                prevTouchX = event.x
+                prevTouchY = event.y
+                downTimeMs = System.currentTimeMillis()
+                isDraggingOneFinger = false
+                longPressTriggered = false
+                multiTouchUsed = false
+                showPointerDot = true
+
+                if (!trackpadMode) {
+                    val (fx, fy) = viewToFb(event.x, event.y)
+                    fbCursorX = fx.toFloat()
+                    fbCursorY = fy.toFloat()
+                    // Move cursor immediately so hover highlights respond like a laptop touchscreen
                     vncClient.sendPointerEvent(fx, fy, 0)
                 }
+                mainHandler.postDelayed(longPressRunnable, 450L)
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                if (activeButtonMask != 0) {
+                    vncClient.sendPointerEvent(fbCursorX.toInt(), fbCursorY.toInt(), 0)
+                    activeButtonMask = 0
+                }
+                multiTouchUsed = true
+                if (event.pointerCount == 2) {
+                    prevTwoFingerDist = hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
+                    prevTwoFingerMidX = (event.getX(0) + event.getX(1)) / 2f
+                    prevTwoFingerMidY = (event.getY(0) + event.getY(1)) / 2f
+                    twoFingerScrollAccum = 0f
+                    twoFingerMovedTotal = 0f
+                    twoFingerStartTimeMs = System.currentTimeMillis()
+                }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2) {
+                    val dist = hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
+                    val midX = (event.getX(0) + event.getX(1)) / 2f
+                    val midY = (event.getY(0) + event.getY(1)) / 2f
+                    val dx = midX - prevTwoFingerMidX
+                    val dy = midY - prevTwoFingerMidY
+                    val dDist = dist - prevTwoFingerDist
+                    twoFingerMovedTotal += hypot(dx, dy) + abs(dDist)
+
+                    if (prevTwoFingerDist > 20f && abs(dDist) > 4f && abs(dDist) > abs(dy) * 0.7f) {
+                        // Pinch-to-zoom (1.0x .. 3.0x)
+                        val ratio = (dist / prevTwoFingerDist).coerceIn(0.85f, 1.18f)
+                        zoomScale = (zoomScale * ratio).coerceIn(1f, 3.0f)
+                        if (zoomScale <= 1.03f) {
+                            zoomScale = 1f
+                            panX = 0f
+                            panY = 0f
+                        }
+                    } else if (zoomScale > 1.05f) {
+                        // Two-finger pan when zoomed in
+                        panX += dx
+                        panY += dy
+                    } else {
+                        // Two-finger vertical drag -> Smooth Laptop Touchpad Scroll Wheel
+                        twoFingerScrollAccum += dy
+                        val stepPx = 28f * resources.displayMetrics.density
+                        while (abs(twoFingerScrollAccum) >= stepPx) {
+                            val scrollUp = twoFingerScrollAccum > 0f
+                            vncClient.sendScroll(fbCursorX.toInt(), fbCursorY.toInt(), scrollUp = scrollUp)
+                            twoFingerScrollAccum += if (scrollUp) -stepPx else stepPx
+                        }
+                    }
+
+                    prevTwoFingerDist = dist
+                    prevTwoFingerMidX = midX
+                    prevTwoFingerMidY = midY
+                } else if (!multiTouchUsed && !longPressTriggered) {
+                    val moved = hypot(event.x - downX, event.y - downY)
+                    if (!isDraggingOneFinger && moved > touchSlopPx) {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        isDraggingOneFinger = true
+                        if (!trackpadMode) {
+                            // Direct Touchscreen 1-finger drag: press & hold left button at start point
+                            activeButtonMask = 1
+                            vncClient.sendPointerEvent(fbCursorX.toInt(), fbCursorY.toInt(), 1)
+                        }
+                    }
+
+                    if (isDraggingOneFinger) {
+                        if (trackpadMode) {
+                            // Relative laptop touchpad cursor glide
+                            val dx = (event.x - prevTouchX) * 1.45f
+                            val dy = (event.y - prevTouchY) * 1.45f
+                            fbCursorX = (fbCursorX + dx).coerceIn(0f, maxFbX)
+                            fbCursorY = (fbCursorY + dy).coerceIn(0f, maxFbY)
+                            vncClient.sendPointerEvent(fbCursorX.toInt(), fbCursorY.toInt(), activeButtonMask)
+                        } else {
+                            // Direct touchscreen drag (moves windows / selects text smoothly)
+                            val (fx, fy) = viewToFb(event.x, event.y)
+                            fbCursorX = fx.toFloat()
+                            fbCursorY = fy.toFloat()
+                            vncClient.sendPointerEvent(fx, fy, activeButtonMask)
+                        }
+                    }
+                    prevTouchX = event.x
+                    prevTouchY = event.y
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.pointerCount == 2 &&
+                    twoFingerMovedTotal < touchSlopPx * 1.8f &&
+                    (System.currentTimeMillis() - twoFingerStartTimeMs) < 350L
+                ) {
+                    // Quick 2-finger tap -> Right Click!
+                    val fx = fbCursorX.toInt()
+                    val fy = fbCursorY.toInt()
+                    vncClient.sendPointerEvent(fx, fy, 4)
+                    vncClient.sendPointerEvent(fx, fy, 0)
+                    showRippleAtFb(fx, fy)
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                if (event.actionMasked == MotionEvent.ACTION_UP && !multiTouchUsed && !longPressTriggered) {
+                    if (isDraggingOneFinger) {
+                        if (activeButtonMask != 0) {
+                            vncClient.sendPointerEvent(fbCursorX.toInt(), fbCursorY.toInt(), 0)
+                            activeButtonMask = 0
+                        }
+                    } else {
+                        // Crisp tap -> Left Click (with automatic Double-Tap detection!)
+                        val fx: Int
+                        val fy: Int
+                        if (trackpadMode) {
+                            fx = fbCursorX.toInt()
+                            fy = fbCursorY.toInt()
+                        } else {
+                            val mapped = viewToFb(event.x, event.y)
+                            fx = mapped.first
+                            fy = mapped.second
+                            fbCursorX = fx.toFloat()
+                            fbCursorY = fy.toFloat()
+                        }
+                        val now = System.currentTimeMillis()
+                        val isDoubleTap = (now - lastTapTimeMs) < 360L &&
+                            hypot((fx - lastTapFbX).toFloat(), (fy - lastTapFbY).toFloat()) < 48f
+                        val clickX = if (isDoubleTap && lastTapFbX >= 0) lastTapFbX else fx
+                        val clickY = if (isDoubleTap && lastTapFbY >= 0) lastTapFbY else fy
+                        vncClient.sendPointerEvent(clickX, clickY, 0)
+                        vncClient.sendPointerEvent(clickX, clickY, 1)
+                        vncClient.sendPointerEvent(clickX, clickY, 0)
+                        lastTapTimeMs = now
+                        lastTapFbX = clickX
+                        lastTapFbY = clickY
+                    }
+                } else if (activeButtonMask != 0) {
+                    vncClient.sendPointerEvent(fbCursorX.toInt(), fbCursorY.toInt(), 0)
+                    activeButtonMask = 0
+                }
+                isDraggingOneFinger = false
+                longPressTriggered = false
+            }
+        }
+
+        invalidate()
+        return true
+    }
+
+    private fun handleHardwareMouseTouch(event: MotionEvent): Boolean {
+        val (fx, fy) = viewToFb(event.x, event.y)
+        fbCursorX = fx.toFloat()
+        fbCursorY = fy.toFloat()
+        showPointerDot = true
+        val mask = buttonStateToMask(event.buttonState)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_MOVE -> {
+                activeButtonMask = if (mask == 0 && event.actionMasked == MotionEvent.ACTION_DOWN) 1 else mask
+                vncClient.sendPointerEvent(fx, fy, activeButtonMask)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_CANCEL -> {
+                activeButtonMask = mask
+                vncClient.sendPointerEvent(fx, fy, activeButtonMask)
             }
         }
         invalidate()
@@ -485,7 +758,10 @@ private class NativeDesktopCanvasView(
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        val (fx, fy) = mapToFb(event.x, event.y)
+        val (fx, fy) = viewToFb(event.x, event.y)
+        fbCursorX = fx.toFloat()
+        fbCursorY = fy.toFloat()
+        showPointerDot = true
         when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_MOVE -> {
                 vncClient.sendPointerEvent(fx, fy, buttonStateToMask(event.buttonState))
@@ -499,12 +775,7 @@ private class NativeDesktopCanvasView(
                 }
                 return true
             }
-            MotionEvent.ACTION_BUTTON_PRESS -> {
-                activeButtonMask = buttonStateToMask(event.buttonState)
-                vncClient.sendPointerEvent(fx, fy, activeButtonMask)
-                return true
-            }
-            MotionEvent.ACTION_BUTTON_RELEASE -> {
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
                 activeButtonMask = buttonStateToMask(event.buttonState)
                 vncClient.sendPointerEvent(fx, fy, activeButtonMask)
                 return true
